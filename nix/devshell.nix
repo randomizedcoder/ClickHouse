@@ -9,6 +9,15 @@
 (pkgs.mkShell.override { stdenv = clickhouse.stdenv; }) {
   name = "clickhouse-analysis";
 
+  # Same as the package build (../clickhouse.nix): fortify makes
+  # poco's Environment.cpp fail with -Wused-but-marked-unused.
+  # https://github.com/ClickHouse/ClickHouse/issues/49988
+  hardeningDisable = [
+    "fortify"
+    "libcxxhardeningfast"
+  ];
+  env.NIX_CFLAGS_COMPILE = pkgs.lib.optionalString clickhouse.stdenv.hostPlatform.isx86_64 "-mcx16";
+
   packages = with pkgs; [
     cmake
     ninja
