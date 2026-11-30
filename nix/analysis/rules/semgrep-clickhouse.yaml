@@ -1,0 +1,164 @@
+# ClickHouse-specific semgrep rules.
+#
+# These target ClickHouse idioms the generic tools cannot know: sizes read
+# from untrusted bytes (readVarUInt / readBinary) that drive allocations,
+# unaligned loads through reinterpret_cast, non-NUL-terminated string views,
+# and swallowed exceptions. Rules already enforced by the CI style check
+# (ci/jobs/scripts/check_style/check_cpp.sh, e.g. `assert` vs `chassert`)
+# are not repeated here.
+
+rules:
+  - id: ch-untrusted-size-alloc
+    languages: [cpp]
+    severity: WARNING
+    message: >-
+      $N comes from $READ() (untrusted bytes) and sizes an allocation via
+      $C.$ALLOC($N) with no bound check in between. A corrupted or hostile
+      input can request an arbitrary amount of memory; compare against a
+      limit (e.g. DEFAULT_MAX_STRING_SIZE) first.
+    patterns:
+      - pattern-either:
+          - pattern: |
+              $READ($N, ...);
+              ...
+              $C.$ALLOC($N, ...);
+          - pattern: |
+              $READ($N, ...);
+              ...
+              $C.$ALLOC($N);
+      - metavariable-regex:
+          metavariable: $READ
+          regex: ^(readVarUInt|readVarInt|readBinary|readBinaryLittleEndian|readBinaryBigEndian|readIntBinary|readPODBinary)$
+      - metavariable-regex:
+          metavariable: $ALLOC
+          regex: ^(resize|reserve|resize_fill|resize_exact|reserve_exact|assign)$
+      - pattern-not-inside: |
+          $READ($N, ...);
+          ...
+          if (<... $N ...>) { ... }
+          ...
+      - pattern-not-inside: |
+          $READ($N, ...);
+          ...
+          if (<... $N ...>) $STMT;
+          ...
+      - pattern-not-inside: |
+          $READ($N, ...);
+          ...
+          chassert(<... $N ...>);
+          ...
+      # Size checked by a helper (checkArraySize, checkStringSize, ...).
+      - pattern-not-inside: |
+          $READ($N, ...);
+          ...
+          $CHECKER(<... $N ...>, ...);
+          ...
+          $C.$ALLOC($N, ...);
+      - pattern-not-inside: |
+          $READ($N, ...);
+          ...
+          $CHECKER(<... $N ...>);
+          ...
+          $C.$ALLOC($N);
+      # Bounded by its type.
+      - pattern-not-inside: |
+          UInt8 $N = $V;
+          ...
+      - pattern-not-inside: |
+          uint8_t $N = $V;
+          ...
+      - pattern-not-inside: |
+          UInt16 $N = $V;
+          ...
+
+  - id: ch-untrusted-size-memcpy
+    languages: [cpp]
+    severity: WARNING
+    message: >-
+      $N comes from $READ() and is used as a memcpy length with no bound
+      check in between.
+    patterns:
+      - pattern: |
+          $READ($N, ...);
+          ...
+          $MEMCPY($DST, $SRC, $N);
+      - metavariable-regex:
+          metavariable: $READ
+          regex: ^(readVarUInt|readVarInt|readBinary|readBinaryLittleEndian|readIntBinary)$
+      - metavariable-regex:
+          metavariable: $MEMCPY
+          regex: ^(memcpy|memmove|memcpySmallAllowReadWriteOverflow15|std::memcpy)$
+      - pattern-not-inside: |
+          $READ($N, ...);
+          ...
+          if (<... $N ...>) { ... }
+          ...
+
+  - id: ch-reinterpret-cast-buffer-load
+    languages: [cpp]
+    severity: INFO
+    message: >-
+      Dereferencing reinterpret_cast<$T *>(...) of a byte buffer is an
+      unaligned load (UB, and a strict-aliasing violation). Use
+      unalignedLoad<$T>() or memcpy.
+    pattern-either:
+      - pattern: "*reinterpret_cast<const $T *>($B.position())"
+      - pattern: "*reinterpret_cast<const $T *>($B->position())"
+      - pattern: "*reinterpret_cast<const $T *>($B.data() + $OFF)"
+      - pattern: "*reinterpret_cast<$T *>($B.position())"
+
+  - id: ch-strlen-on-view
+    languages: [cpp]
+    severity: WARNING
+    message: >-
+      $F() reads until a NUL, but $S.data() of a std::string_view / StringRef
+      / PODArray is not NUL-terminated in general. Use the explicit size.
+    patterns:
+      - pattern-either:
+          - pattern: $F($S.data())
+          - pattern: $F($S.data)
+          - pattern: $F($S.data(), ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(strlen|strcmp|strcasecmp|strstr|strchr|atoi|atol|strtol|strtoul|strtoull|strtod)$
+      # std::string::data() is NUL-terminated since C++11; the common
+      # `std::string s; strlen(s.data())` case is filtered by name.
+      - metavariable-regex:
+          metavariable: $S
+          regex: (?i).*(ref|view|sv|chars|buf|data|bytes|span).*
+
+  - id: ch-catch-all-swallowed
+    languages: [cpp]
+    severity: INFO
+    message: >-
+      catch (...) with an empty body hides every error, including logical
+      errors and MEMORY_LIMIT_EXCEEDED. Log it (tryLogCurrentException) or
+      rethrow.
+    pattern: |
+      try { ... } catch (...) { }
+
+  - id: ch-alloc-size-multiply
+    languages: [cpp]
+    severity: INFO
+    message: >-
+      Allocation size $A * $B can overflow. Use common::mulOverflow or
+      check the operands first.
+    pattern-either:
+      - pattern: malloc($A * $B)
+      - pattern: new $T[$A * $B]
+      - pattern: $C.resize($A * $B)
+      - pattern: $C.reserve($A * $B)
+      - pattern: Memory<>($A * $B)
+
+  - id: ch-sleep-in-server-code
+    languages: [cpp]
+    severity: INFO
+    message: >-
+      Sleeping is not synchronisation. If this waits for another thread,
+      use a condition variable, a future or an event.
+    pattern-either:
+      - pattern: std::this_thread::sleep_for(...)
+      - pattern: sleepForMilliseconds(...)
+      - pattern: sleepForMicroseconds(...)
+      - pattern: sleepForSeconds(...)
+      - pattern: usleep(...)

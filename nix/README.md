@@ -1,0 +1,151 @@
+# nix/
+
+Static analysis, escape analysis and fuzzing for ClickHouse. `flake.nix` at
+the repository root is a thin wrapper; its header lists the targets to run.
+
+```
+nix/
+  default.nix          per-system aggregator (packages, apps, checks, devShells)
+  source.nix           filesets: what the build and the scanners see
+  clickhouse.nix       mkClickHouse + the release / asan variants
+  devshell.nix
+  contrib/
+    default.nix        the 158 git submodules, fetched by commit
+    submodules.json    the lock: path, url, commit for each submodule
+    update-lock.sh     regenerates the lock (nix run .#update-contrib-lock)
+  analysis/
+    default.nix        analysis-<tool> targets and tiers
+    lib.nix            report helpers
+    scope.nix          the TUs the compile-DB tools analyse
+    compile-db.nix     compile_commands.json + generated sources
+    composites.nix     quick / standard / deep
+    tools/             one file per tool (compile-db-tools.nix holds three)
+    drivers/           python: per-TU driver, thread-escape checker,
+                       smoke client, cc-wrapper search path helper
+    configs/           clang-tidy.yaml
+    rules/             semgrep-clickhouse.yaml, semgrep-escape.yaml
+  fuzz/
+    default.nix        fuzz, fuzz-seeds, fuzz-run
+    harness/           extra libFuzzer harnesses (copied to src/IO/fuzzers/)
+    seeds.nix          seed corpora as printf strings
+```
+
+## Submodules
+
+The flake builds from a plain clone: no `git submodule update`, and the
+multi-GB `contrib/` never goes through the flake's `self`. Each submodule is
+a shallow `builtins.fetchGit` of the commit in `contrib/submodules.json`
+(no hash needed, cached in `~/.cache/nix`; the first evaluation fetches
+all of them, about 10 minutes). After a submodule bump:
+
+```
+nix run .#update-contrib-lock
+```
+
+The build unpacks the narrow source set and symlinks each `contrib/<name>`
+into the store.
+
+## Toolchain
+
+nixpkgs' clang 22 with `-DDISABLE_HERMETIC_BUILD=ON` (no bundled sysroot), as
+in nixpkgs' own `clickhouse` package. Rust is off (`-DENABLE_RUST=OFF`): the
+crates need a vendored cargo tree and add nothing to C++ analysis. Two
+patches are applied to the unpacked copy only: the `liburing` `open_how`
+probe looks at the kernel headers instead of `${CMAKE_SYSROOT}/usr/include`,
+and the license list follows the `contrib/` symlinks.
+
+## Reports
+
+Every `analysis-<tool>` output has `report.txt` and `count.txt`; most also
+have a ranked breakdown (`by-check.txt`, `by-rule.txt`) and the compile-DB
+tools a deduplicated `unique.txt` and a `coverage.txt` listing TUs that did
+not compile. Composites link each tool under `result/<tool>` and print
+`summary.txt`. Findings never fail a build.
+
+| tool             | tier     | what                                                        |
+|------------------|----------|-------------------------------------------------------------|
+| `flawfinder`     | quick    | CWE-tagged risky calls, level >= 2                          |
+| `semgrep`        | quick    | `rules/semgrep-clickhouse.yaml`: sizes read from untrusted bytes driving allocations or `memcpy`, unaligned `reinterpret_cast` loads, `strlen` on views, swallowed `catch (...)`, overflowing allocation sizes, sleeps |
+| `escape-semgrep` | quick    | `rules/semgrep-escape.yaml`: `[&]` lambdas in detached threads, `std::async`, `BackgroundSchedulePool` tasks, stored callbacks; views/pointers to locals returned |
+| `shellcheck`     | quick    | tracked `.sh` outside `contrib/` and `tests/queries/`       |
+| `clang-tidy`     | standard | bug-finding families that the repo's `.clang-tidy` disables (`configs/clang-tidy.yaml`) |
+| `cppcheck`       | standard | value-flow checks                                           |
+| `escape-clang`   | standard | clang `-Wdangling*`, `-Wreturn-stack-address`, experimental lifetime safety; plus `drivers/thread-escape.py` |
+| `clang-analyzer` | deep     | Clang Static Analyzer incl. `cplusplus`, `optin.cplusplus`, `security.ArrayBound`, iterator checkers |
+| `sanitizers`     | deep     | ASan + UBSan server, SQL/format/protocol smoke traffic      |
+| `fuzz-run`       | deep     | libFuzzer, 60 s per harness                                 |
+
+The compile-DB tools (`clang-tidy`, `cppcheck`, `escape-clang`,
+`clang-analyzer`) run over the TUs in `analysis/scope.nix`: the code that
+parses untrusted bytes (`IO`, `Compression`, `Parsers`, `Formats`,
+`Processors/Formats`, `Server`, `Client`, `Core`, `Common`, serializations,
+`Columns`, `base`). Widen it there; the whole tree is roughly a day of
+clang-tidy.
+
+## Escape analysis
+
+C++ has no escape analysis pass in the Go sense, so "escape" here means a
+pointer, reference or view that outlives the object it refers to by
+escaping its scope. Three layers, from cheap to precise:
+
+1. `escape-semgrep`: syntactic patterns (detached `[&]` threads,
+   `std::async`, scheduled tasks, stored callbacks, `return s.data()`).
+2. `escape-clang`, lifetime part: clang's dangling diagnostics and the
+   experimental intra-procedural lifetime-safety analysis
+   (`-Xclang -fexperimental-lifetime-safety`), which follows a view through
+   local assignments to a `return` (`std::string s; std::string_view v = s;
+   return v;`), something `-Wdangling` alone misses.
+3. `escape-clang`, thread part: `drivers/thread-escape.py` walks the clang
+   AST (libclang) of every TU that mentions a scheduling API. For each local
+   `ThreadPool`, `ThreadPoolCallbackRunnerLocal`, `ThreadFromGlobalPool` or
+   `std::thread`, it finds the lambdas handed to it and reports every local
+   they capture by reference that is declared after the pool. Locals are
+   destroyed in reverse order of declaration, so such a local dies before
+   the pool joins the job whenever the scope unwinds early (an exception from
+   a later schedule, a `return`). Init-captures (`[x = v[i++]]`) and locals of
+   reference type are not reported: the former run before scheduling, the
+   latter name an object whose lifetime is elsewhere. This is the rule in `.claude/CLAUDE.md`.
+   Semgrep cannot express it: its C++ parser does not match
+   `ThreadPool pool(...);` declarations.
+
+## Fuzz harnesses
+
+ClickHouse's own libFuzzer harnesses (the binaries the CI fuzzer job runs),
+built with `-DENABLE_FUZZING=1 -DSANITIZE=address`, plus one new harness:
+
+| harness                                          | code under test                                         |
+|--------------------------------------------------|---------------------------------------------------------|
+| `lexer`, `select_parser`, `create_parser`        | SQL lexer and parsers; seeded from `tests/queries/0_stateless/00*.sql` |
+| `compressed_buffer`, `lz4/gorilla/t64_decompress`| compression codecs                                      |
+| `data_type_deserialization`, `aggregate_function_state_deserialization`, `native_reader` | binary deserialisation |
+| `format_fuzzer`                                  | input formats                                           |
+| `read_helpers` (new, `harness/`)                 | `ReadHelpers`/`WriteHelpers`: escaped, quoted, CSV round-trips; Int64/UInt64/Float64/UUID/IPv4/IPv6 text fixed points; date/time and JSON string parsing |
+
+`read_helpers_fuzzer` checks invariants besides ASan/UBSan: escaping
+round-trips (`readXString(writeXString(s)) == s`, all input consumed) and
+value parsing is a fixed point (`parse(writeText(parse(x))) == parse(x)`,
+floats bit-exact).
+
+```
+nix run .#fuzz -- 3600
+FUZZ_ONLY="lexer read_helpers" FUZZ_JOBS=2 nix run .#fuzz -- 600
+```
+
+Reproduce a crash: `nix build .#fuzz && ./result/bin/<harness> <crash-file>`.
+
+## Adding a harness
+
+1. `fuzz/harness/<name>_fuzzer.cpp` with `LLVMFuzzerTestOneInput`, and a
+   line in `fuzz/harness/CMakeLists.txt`.
+2. Add `<name>_fuzzer` and its dictionary to `harnesses` in
+   `fuzz/default.nix`, and seeds to `seeds.nix`.
+3. `nix build .#fuzz-seeds`.
+
+## Cost
+
+| target                                   | wall time (24 cores)       |
+|------------------------------------------|----------------------------|
+| `analysis-quick`                         | minutes                    |
+| `analysis-compile-db`                    | ~10 min (configure + generators) |
+| `analysis-standard`                      | hours, dominated by clang-tidy |
+| `clickhouse`, `clickhouse-asan`, `fuzz`  | a full ClickHouse build each |

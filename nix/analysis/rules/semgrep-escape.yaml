@@ -1,0 +1,99 @@
+# Escape analysis rules: references and pointers that outlive the object
+# they point to, because they escape into another thread, a stored
+# callback, or a return value.
+#
+# These are the syntactic cases. analysis-escape-clang adds the typed ones:
+# clang's lifetime analysis (returns and assignments of views/pointers to
+# locals) and ../drivers/thread-escape.py, which checks ClickHouse's rule
+# for thread jobs (a job must not use by reference anything declared after
+# the pool or runner that joins it) on the AST. Semgrep's C++ parser cannot
+# match `ThreadPool pool(...);` declarations, so that rule is not here.
+
+rules:
+  - id: escape-ref-capture-detached-thread
+    languages: [cpp]
+    severity: WARNING
+    message: >-
+      A thread that captures locals by reference ([&]) is detached: nothing
+      joins it before the locals are destroyed.
+    patterns:
+      - pattern-either:
+          - pattern: |
+              $TT $T([&] { ... }, ...);
+              ...
+              $T.detach();
+          - pattern: |
+              $TT $T([&](...) { ... }, ...);
+              ...
+              $T.detach();
+          - pattern: |
+              $TT $T([&] { ... });
+              ...
+              $T.detach();
+
+  - id: escape-ref-capture-async
+    languages: [cpp]
+    severity: INFO
+    message: >-
+      std::async with a by-reference lambda: the returned future joins in
+      its destructor only for std::launch::async, and a moved-out future
+      lets the task outlive the captured locals.
+    pattern-either:
+      - pattern: std::async($POLICY, [&] { ... }, ...)
+      - pattern: std::async($POLICY, [&](...) { ... }, ...)
+      - pattern: std::async([&] { ... }, ...)
+
+  - id: escape-ref-capture-scheduled-task
+    languages: [cpp]
+    severity: INFO
+    message: >-
+      A BackgroundSchedulePool task captures by reference. Tasks run later
+      on another thread; locals captured by reference are gone by then.
+    pattern-either:
+      - pattern: $P.createTask($ID, $NAME, [&] { ... })
+      - pattern: $P.createTask($ID, $NAME, [&](...) { ... })
+      - pattern: $P->createTask($ID, $NAME, [&] { ... })
+      - pattern: $P->createTask($ID, $NAME, [&](...) { ... })
+
+  - id: escape-ref-capture-stored-callback
+    languages: [cpp]
+    severity: INFO
+    message: >-
+      A by-reference lambda is stored in $M, which looks like a member or a
+      callback slot; it outlives the stack frame whose locals it captured.
+    patterns:
+      - pattern-either:
+          - pattern: $M = [&] { ... };
+          - pattern: $M = [&](...) { ... };
+          - pattern: this->$M = [&] { ... };
+          - pattern: this->$M = [&](...) { ... };
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(.*_|m_.*|.*[Cc]allback.*|cb|on_.*|.*[Hh]andler.*)$
+
+  - id: escape-return-view-of-local
+    languages: [cpp]
+    severity: WARNING
+    message: >-
+      Returns a pointer/view into local $S, which is destroyed on return.
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              std::string $S;
+              ...
+          - pattern-inside: |
+              std::string $S = $E;
+              ...
+          - pattern-inside: |
+              String $S;
+              ...
+          - pattern-inside: |
+              String $S = $E;
+              ...
+      - pattern-either:
+          - pattern: return $S.data();
+          - pattern: return $S.c_str();
+          - pattern: return std::string_view($S);
+          - pattern: return std::string_view{$S};
+          - pattern: return StringRef($S);
+          - pattern: return StringRef{$S};

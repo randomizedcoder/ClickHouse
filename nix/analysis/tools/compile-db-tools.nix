@@ -1,0 +1,121 @@
+# Tools that re-drive every in-scope TU of the compile DB (../scope.nix)
+# through ../drivers/tu-driver.py, in parallel:
+#
+#   clang-tidy      bug-finding check families (../configs/clang-tidy.yaml)
+#   clang-analyzer  Clang Static Analyzer, core/cplusplus/unix/security/
+#                   optin.cplusplus checkers; path-sensitive and slow
+#   escape-clang    lifetime / escape analysis:
+#                   - clang's dangling diagnostics (-Wdangling*,
+#                     -Wreturn-stack-address) and the experimental
+#                     lifetime-safety analysis (pointers/views to locals
+#                     that escape through returns and assignments)
+#                   - ../drivers/thread-escape.py: lambdas handed to a
+#                     local ThreadPool / runner / thread that capture by
+#                     reference a local declared after it
+#
+# Every TU is compiled with its own command (same wrapper, same libc++), so
+# coverage.txt lists only TUs that genuinely failed (usually a generated
+# header the compile DB did not produce).
+#
+{ pkgs, lib, analysisLib, compileDb, scope }:
+
+let
+  llvm = pkgs.llvmPackages_22;
+  scopeJson = pkgs.writeText "analysis-scope.json" (builtins.toJSON scope);
+
+  # The thread-escape check runs on every src/ TU that mentions a scheduling
+  # API (a text prefilter), not only the default scope.
+  threadScopeJson = pkgs.writeText "thread-escape-scope.json" (
+    builtins.toJSON {
+      include = [ "src/" "programs/" ];
+      inherit (scope) exclude;
+    }
+  );
+
+  driver = ../drivers;
+
+  mkTool =
+    name: mode: args: inputs:
+    let
+      runner = pkgs.writeShellApplication {
+        name = "run-${name}";
+        runtimeInputs = [ pkgs.python3 pkgs.coreutils ] ++ inputs;
+        text = ''
+          python3 ${driver}/tu-driver.py ${mode} "$1" "$2" ${scopeJson} ${lib.escapeShellArgs args}
+        '';
+      };
+    in
+    analysisLib.mkCompileDbReport name runner compileDb;
+
+  pythonClang = pkgs.python3.withPackages (p: [ p.libclang ]);
+
+  escapeFlags = [
+    "-Wno-everything"
+    "-Wdangling"
+    "-Wdangling-gsl"
+    "-Wdangling-field"
+    "-Wdangling-initializer-list"
+    "-Wdangling-assignment"
+    "-Wdangling-assignment-gsl"
+    "-Wdangling-capture"
+    "-Wreturn-stack-address"
+    "-Wreturn-local-addr"
+    "-Xclang"
+    "-fexperimental-lifetime-safety"
+    "-Wexperimental-lifetime-safety"
+  ];
+
+  escapeRunner = pkgs.writeShellApplication {
+    name = "run-escape-clang";
+    runtimeInputs = [ pkgs.python3 pkgs.coreutils pythonClang ];
+    text = ''
+      db="$1"
+      output_dir="$2"
+      mkdir -p "$output_dir/lifetime" "$output_dir/thread"
+
+      python3 ${driver}/tu-driver.py escape "$db" "$output_dir/lifetime" ${scopeJson} \
+        ${lib.escapeShellArgs escapeFlags}
+      ${pythonClang}/bin/python3 ${driver}/thread-escape.py "$db" "$output_dir/thread" \
+        ${lib.getLib llvm.libclang}/lib/libclang.so ${threadScopeJson}
+
+      cat "$output_dir/lifetime/unique.txt" "$output_dir/thread/unique.txt" \
+        > "$output_dir/unique.txt"
+      {
+        echo "=== clang lifetime / dangling diagnostics ($(cat "$output_dir/lifetime/coverage.txt" | head -1)) ==="
+        cat "$output_dir/lifetime/unique.txt"
+        echo ""
+        echo "=== thread-job escape ($(cat "$output_dir/thread/coverage.txt" | head -1)) ==="
+        cat "$output_dir/thread/unique.txt"
+      } > "$output_dir/report.txt"
+      wc -l < "$output_dir/unique.txt" | tr -d ' ' > "$output_dir/count.txt"
+      grep -oE '\[[A-Za-z0-9_.,=+-]+\]$' "$output_dir/unique.txt" | sort | uniq -c | sort -rn \
+        > "$output_dir/by-check.txt" || true
+      echo "escape-clang: $(cat "$output_dir/count.txt") findings"
+    '';
+  };
+in
+{
+  clang-tidy = mkTool "clang-tidy" "clang-tidy" [
+    "--config-file=${../configs/clang-tidy.yaml}"
+  ] [ llvm.clang-tools ];
+
+  clang-analyzer = mkTool "clang-analyzer" "analyzer" [
+    "-Wno-everything"
+    "-Xanalyzer"
+    "-analyzer-output=text"
+    "-Xanalyzer"
+    # clang 22 names: `security` includes `security.ArrayBound` (formerly
+    # alpha.security.ArrayBoundV2). Alpha checkers marked "development only"
+    # are left out.
+    "-analyzer-checker=core,cplusplus,deadcode,unix,security,nullability,optin.cplusplus,optin.portability,alpha.cplusplus.DeleteWithNonVirtualDtor,alpha.cplusplus.InvalidatedIterator,alpha.cplusplus.MismatchedIterator,alpha.unix.cstring.BufferOverlap,alpha.unix.cstring.UninitializedRead"
+    # Required by the iterator checkers.
+    "-Xanalyzer"
+    "-analyzer-config"
+    "-Xanalyzer"
+    "aggressive-binary-operation-simplification=true"
+    "-Xanalyzer"
+    "-analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling,optin.cplusplus.UninitializedObject"
+  ] [ ];
+
+  escape-clang = analysisLib.mkCompileDbReport "escape-clang" escapeRunner compileDb;
+}

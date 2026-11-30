@@ -1,0 +1,44 @@
+# clang-tidy for ClickHouse: bug-finding families only.
+#
+# The repository's own .clang-tidy (enable everything, disable a list) runs
+# in CI with WarningsAsErrors, so the tree is clean under it. This config is
+# the complement: the bug-finding checks that .clang-tidy turns off as too
+# noisy for a hard gate (exception escape, unchecked optional access,
+# sizeof misuse, widening multiplication, ...) plus cert-* and
+# concurrency-*. Findings here are for review, not a gate.
+---
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  concurrency-*,
+  misc-redundant-expression,
+  misc-misleading-identifier,
+  misc-misleading-bidirectional,
+  misc-dangling-handle,
+  performance-move-const-arg,
+  performance-no-automatic-move,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier,
+  -bugprone-macro-parentheses,
+  -bugprone-switch-missing-default-case,
+  -bugprone-branch-clone,
+  -bugprone-narrowing-conversions,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-assignment-in-selection-statement,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-forward-declaration-namespace,
+  -bugprone-crtp-constructor-accessibility,
+  -bugprone-derived-method-shadowing-base-method,
+  -cert-dcl37-c,
+  -cert-dcl51-cpp,
+  -cert-dcl58-cpp,
+  -cert-err58-cpp,
+  -cert-err33-c,
+  -cert-oop54-cpp
+
+# ClickHouse's own headers only; contrib and generated parsers are skipped.
+HeaderFilterRegex: '/tree/(base|src|programs)/'
+ExcludeHeaderFilterRegex: '/(contrib|src/Parsers/Prometheus/grammar/generated)/'
+
+WarningsAsErrors: ''
