@@ -51,5 +51,12 @@ in
     "clang-tidy-repo-nolint"
     "analyzer-on-nolint"
   ];
+  # Not part of deep either: the same audit over every ClickHouse TU
+  # (up to a day for the repo config, plus the full-tree analyser).
+  nolint-full = mkComposite "nolint-full" "The NOLINT audit over every ClickHouse TU: src/, base/, programs/ minus tests (count = hidden findings; see <tool>/hidden/)." [
+    "clang-tidy-nolint-full"
+    "clang-tidy-repo-nolint-full"
+    "analyzer-on-nolint-full"
+  ];
   deep = mkComposite "deep" "Plus the path-sensitive analyser, ASan/UBSan smoke run and fuzzing." deep;
 }

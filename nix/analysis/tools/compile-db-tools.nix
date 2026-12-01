@@ -23,6 +23,7 @@
   analysisLib,
   compileDb,
   scope,
+  scopeFull,
   compileDbNolint,
   nolintAudit,
   repoClangTidy,
@@ -31,6 +32,7 @@
 let
   llvm = pkgs.llvmPackages_22;
   scopeJson = pkgs.writeText "analysis-scope.json" (builtins.toJSON scope);
+  scopeFullJson = pkgs.writeText "analysis-scope-full.json" (builtins.toJSON scopeFull);
 
   # The thread-escape check runs on every src/ TU that mentions a scheduling
   # API (a text prefilter), not only the default scope.
@@ -43,32 +45,34 @@ let
 
   driver = ../drivers;
 
-  mkTool =
-    name: mode: args: inputs:
+  mkToolWith =
+    scope: name: mode: args: inputs:
     let
       runner = pkgs.writeShellApplication {
         name = "run-${name}";
         runtimeInputs = [ pkgs.python3 pkgs.coreutils ] ++ inputs;
         text = ''
-          python3 ${driver}/tu-driver.py ${mode} "$1" "$2" ${scopeJson} ${lib.escapeShellArgs args}
+          python3 ${driver}/tu-driver.py ${mode} "$1" "$2" ${scope} ${lib.escapeShellArgs args}
         '';
       };
     in
     analysisLib.mkCompileDbReport name runner compileDb;
+  mkTool = mkToolWith scopeJson;
 
-  mkNolintTool =
-    name: args:
+  mkNolintToolWith =
+    scope: name: args:
     let
       runner = pkgs.writeShellApplication {
         name = "run-${name}";
         runtimeInputs = [ pkgs.python3 pkgs.coreutils llvm.clang-tools nolintAudit ];
         text = ''
-          python3 ${driver}/tu-driver.py clang-tidy "$1" "$2" ${scopeJson} ${lib.escapeShellArgs args}
+          python3 ${driver}/tu-driver.py clang-tidy "$1" "$2" ${scope} ${lib.escapeShellArgs args}
           nolint-audit classify "$1/nolint-index.tsv" "$2/unique.txt" "$2/hidden"
         '';
       };
     in
     analysisLib.mkCompileDbReport name runner compileDbNolint;
+  mkNolintTool = mkNolintToolWith scopeJson;
 
   pythonClang = pkgs.python3.withPackages (p: [ p.libclang ]);
 
@@ -116,13 +120,10 @@ let
       echo "escape-clang: $(cat "$output_dir/count.txt") findings"
     '';
   };
-in
-{
-  clang-tidy = mkTool "clang-tidy" "clang-tidy" [
-    "--config-file=${../configs/clang-tidy.yaml}"
-  ] [ llvm.clang-tools ];
 
-  clang-analyzer = mkTool "clang-analyzer" "analyzer" [
+  # The clang-analyzer checker set, shared by the default-scope and the
+  # full-tree runs.
+  analyzerArgs = [
     "-Wno-everything"
     "-Xanalyzer"
     "-analyzer-output=text"
@@ -138,7 +139,18 @@ in
     "aggressive-binary-operation-simplification=true"
     "-Xanalyzer"
     "-analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling,optin.cplusplus.UninitializedObject"
-  ] [ ];
+  ];
+in
+{
+  clang-tidy = mkTool "clang-tidy" "clang-tidy" [
+    "--config-file=${../configs/clang-tidy.yaml}"
+  ] [ llvm.clang-tools ];
+
+  clang-analyzer = mkTool "clang-analyzer" "analyzer" analyzerArgs [ ];
+
+  # The same path-sensitive analyser over every ClickHouse TU
+  # (../scope-full.nix), for the analyser half of the full NOLINT audit.
+  clang-analyzer-full = mkToolWith scopeFullJson "clang-analyzer-full" "analyzer" analyzerArgs [ ];
 
   escape-clang = analysisLib.mkCompileDbReport "escape-clang" escapeRunner compileDb;
 
@@ -152,6 +164,20 @@ in
   # The repo's own .clang-tidy: shows which check each bare NOLINT really
   # hides, or that it hides nothing.
   clang-tidy-repo-nolint = mkNolintTool "clang-tidy-repo-nolint" [
+    "--config-file=${repoClangTidy}"
+    "--warnings-as-errors=-*"
+  ];
+
+  # The full-tree NOLINT audit: the same two runs over every ClickHouse TU
+  # (../scope-full.nix) instead of the default scope. Markers live in every
+  # module, and a marker in a header is only reported by a TU that includes
+  # it, so marker coverage needs the whole tree. Hours for the bug config,
+  # most of a day for the repo one; that is why these are separate targets
+  # and `analysis-nolint` keeps the default scope.
+  clang-tidy-nolint-full = mkNolintToolWith scopeFullJson "clang-tidy-nolint-full" [
+    "--config-file=${../configs/clang-tidy.yaml}"
+  ];
+  clang-tidy-repo-nolint-full = mkNolintToolWith scopeFullJson "clang-tidy-repo-nolint-full" [
     "--config-file=${repoClangTidy}"
     "--warnings-as-errors=-*"
   ];

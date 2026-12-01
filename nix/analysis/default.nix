@@ -20,13 +20,14 @@ let
 
   compileDb = import ./compile-db.nix { inherit pkgs lib clickhouse; };
   scope = import ./scope.nix;
+  scopeFull = import ./scope-full.nix;
 
   semgrep = import ./tools/semgrep.nix { inherit pkgs analysisLib; };
   nolintAudit = import ./tools/nolint-audit.nix { inherit pkgs; };
   compileDbNolint = import ./compile-db-nolint.nix { inherit pkgs compileDb nolintAudit; };
 
   dbTools = import ./tools/compile-db-tools.nix {
-    inherit pkgs lib analysisLib compileDb scope compileDbNolint nolintAudit;
+    inherit pkgs lib analysisLib compileDb scope compileDbNolint nolintAudit scopeFull;
     repoClangTidy = ../../.clang-tidy;
   };
 
@@ -39,9 +40,19 @@ let
     cp $out/hidden/count.txt $out/count.txt
   '';
 
+  # The same classification for the full-tree analyser report
+  # (tools/compile-db-tools.nix: clang-analyzer-full).
+  analyzer-on-nolint-full = pkgs.runCommand "analysis-analyzer-on-nolint-full" {
+    nativeBuildInputs = [ nolintAudit ];
+  } ''
+    nolint-audit classify ${compileDbNolint}/nolint-index.tsv ${dbTools.clang-analyzer-full}/unique.txt $out/hidden
+    cp $out/hidden/count.txt $out/count.txt
+  '';
+
   nolintReports = {
     inherit (dbTools) clang-tidy-nolint clang-tidy-repo-nolint;
-    inherit analyzer-on-nolint;
+    inherit (dbTools) clang-tidy-nolint-full clang-tidy-repo-nolint-full;
+    inherit analyzer-on-nolint analyzer-on-nolint-full;
   };
 
   tools = {
@@ -52,7 +63,7 @@ let
       scripts = source.scripts;
     };
 
-    inherit (dbTools) clang-tidy clang-analyzer escape-clang;
+    inherit (dbTools) clang-tidy clang-analyzer clang-analyzer-full escape-clang;
     cppcheck = import ./tools/cppcheck.nix {
       inherit pkgs lib analysisLib compileDb scope;
     };
