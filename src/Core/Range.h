@@ -4,6 +4,9 @@
 #include <Core/Field.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <concepts>
+#include <type_traits>
+
 /** Range between fields, used for index analysis
   * (various arithmetic on intervals of various forms).
   */
@@ -23,8 +26,11 @@ struct FieldRef : public Field
     FieldRef() = default;
 
     /// Create as explicit field without block.
+    /// The constraint keeps this constructor away from a `FieldRef` argument, so a copy of a non-const
+    /// `FieldRef` uses the copy constructor and keeps the reference to the block.
     template <typename T>
-    FieldRef(T && value) : Field(std::forward<T>(value)) {} /// NOLINT
+    requires (!std::same_as<std::remove_cvref_t<T>, FieldRef>)
+    FieldRef(T && value) : Field(std::forward<T>(value)) {} /// NOLINT(google-explicit-constructor)
 
     /// Create as reference to field in block.
     FieldRef(ColumnsWithTypeAndName * columns_, size_t row_idx_, size_t column_idx_);
