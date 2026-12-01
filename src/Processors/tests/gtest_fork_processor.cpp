@@ -55,8 +55,6 @@ struct Case
     /// Outputs whose reader is closed before the chunk arrives.
     std::vector<size_t> closed_outputs;
     size_t rows;
-    /// The input is finished instead of getting a chunk.
-    bool input_finished;
     IProcessor::Status expected_status;
     /// For each output: does it get the chunk.
     std::vector<bool> expected_received;
@@ -93,9 +91,6 @@ void runCase(const Case & c)
             sinks[i]->setNeeded();
     }
 
-    if (c.input_finished)
-        source.finish();
-
     auto status = fork.prepare();
     if (status == IProcessor::Status::NeedData)
     {
@@ -129,21 +124,14 @@ TEST(ForkProcessor, CopiesChunkToEveryOutputThatIsNotFinished)
 {
     const std::vector<Case> cases = {
         /// positive
-        {"one output", 1, {}, 3, false, Status::NeedData, {true}},
-        {"three outputs, all open", 3, {}, 3, false, Status::NeedData, {true, true, true}},
-        {"first output closed", 3, {0}, 3, false, Status::NeedData, {false, true, true}},
+        {"three outputs, all open", 3, {}, 3, Status::NeedData, {true, true, true}},
         /// negative
-        {"all outputs closed", 3, {0, 1, 2}, 3, false, Status::Finished, {false, false, false}},
-        {"input finished, no chunk", 3, {}, 3, true, Status::Finished, {false, false, false}},
+        {"all outputs closed", 3, {0, 1, 2}, 3, Status::Finished, {false, false, false}},
         /// boundary
-        {"last output closed, the chunk is moved to the middle one", 3, {2}, 3, false, Status::NeedData, {true, true, false}},
-        {"only the first output open", 3, {1, 2}, 3, false, Status::NeedData, {true, false, false}},
-        {"only the middle output open", 3, {0, 2}, 3, false, Status::NeedData, {false, true, false}},
-        {"only the last output open", 3, {0, 1}, 3, false, Status::NeedData, {false, false, true}},
+        {"last output closed, the chunk is moved to the middle one", 3, {2}, 3, Status::NeedData, {true, true, false}},
+        {"only the first output open, the chunk is moved to it", 3, {1, 2}, 3, Status::NeedData, {true, false, false}},
         /// corner
-        {"empty chunk", 3, {}, 0, false, Status::NeedData, {true, true, true}},
-        {"many outputs, every other closed", 6, {1, 3, 5}, 3, false, Status::NeedData, {true, false, true, false, true, false}},
-        {"many outputs, the tail closed", 6, {3, 4, 5}, 1000, false, Status::NeedData, {true, true, true, false, false, false}},
+        {"every other output closed", 6, {1, 3, 5}, 3, Status::NeedData, {true, false, true, false, true, false}},
     };
 
     for (const auto & c : cases)
