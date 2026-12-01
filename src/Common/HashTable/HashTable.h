@@ -1200,10 +1200,13 @@ public:
         std::swap(m_size, rhs.m_size);
         std::swap(grower, rhs.grower);
 
-        Hash::operator=(std::move(rhs)); ///NOLINT
-        Allocator::operator=(std::move(rhs)); ///NOLINT
-        Cell::State::operator=(std::move(rhs)); ///NOLINT
-        ZeroValueStorage<Cell::need_zero_value_storage, Cell>::operator=(std::move(rhs)); ///NOLINT
+        /// Move each base subobject separately. A cast to the base, not `std::move` of the whole `rhs`,
+        /// shows that every line takes a different part of `rhs`.
+        using ZeroStorage = ZeroValueStorage<Cell::need_zero_value_storage, Cell>;
+        Hash::operator=(static_cast<Hash &&>(rhs));
+        Allocator::operator=(static_cast<Allocator &&>(rhs));
+        Cell::State::operator=(static_cast<typename Cell::State &&>(rhs));
+        ZeroStorage::operator=(static_cast<ZeroStorage &&>(rhs));
 
         return *this;
     }
