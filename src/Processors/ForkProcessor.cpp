@@ -62,16 +62,20 @@ ForkProcessor::Status ForkProcessor::prepare()
     auto data = input.pull();
     size_t num_processed_outputs = 0;
 
+    /// Can push because no output is full or not needed.
     for (auto & output : outputs)
     {
-        if (!output.isFinished())  /// Skip finished outputs.
+        if (output.isFinished())
+            continue;
+
+        ++num_processed_outputs;
+        if (num_processed_outputs == num_active_outputs)
         {
-            ++num_processed_outputs;
-            if (num_processed_outputs == num_active_outputs)
-                output.push(std::move(data)); /// NOLINT Can push because no full or unneeded outputs.
-            else
-                output.push(data.clone()); /// NOLINT
+            /// The last active output takes the chunk itself. All outputs after it are finished.
+            output.push(std::move(data));
+            break;
         }
+        output.push(data.clone());
     }
 
     /// Now, we pulled from input. It must be empty.
