@@ -67,10 +67,9 @@ public:
 protected:
     void finalizeImpl() override
     {
-        vector.resize(
-            ((position() - reinterpret_cast<Position>(vector.data())) /// NOLINT
-                + sizeof(ValueType) - 1)  /// Align up. /// NOLINT
-            / sizeof(ValueType));
+        /// Round the bytes written up to whole elements.
+        const size_t bytes_written = position() - reinterpret_cast<Position>(vector.data());
+        vector.resize((bytes_written + sizeof(ValueType) - 1) / sizeof(ValueType));
 
         bytes += offset();
 

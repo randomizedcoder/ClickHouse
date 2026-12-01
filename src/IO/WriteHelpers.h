@@ -92,9 +92,9 @@ template <typename T>
 inline void writePODBinary(const T & x, WriteBuffer & buf)
 {
     if constexpr (sizeof(T) <= MAX_INLINE_WRITE_SIZE)
-        writeNBytes(reinterpret_cast<const char *>(&x), sizeof(x), buf); /// NOLINT
+        writeNBytes(reinterpret_cast<const char *>(&x), sizeof(x), buf); /// NOLINT(bugprone-sizeof-expression)
     else
-        buf.write(reinterpret_cast<const char *>(&x), sizeof(x)); /// NOLINT
+        buf.write(reinterpret_cast<const char *>(&x), sizeof(x)); /// NOLINT(bugprone-sizeof-expression)
 }
 
 /// Same, into raw memory holding at least sizeof(T) bytes, advancing the cursor past it, just as the
