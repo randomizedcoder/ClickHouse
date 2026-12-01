@@ -3,6 +3,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Storages/PostgreSQL/StorageMaterializedPostgreSQL.h>
+#include <Storages/PostgreSQL/parsePostgreSQLLSN.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/logger_useful.h>
 #include <Common/Hex.h>
@@ -72,7 +73,7 @@ MaterializedPostgreSQLConsumer::MaterializedPostgreSQLConsumer(
     , connection(connection_)
     , current_lsn(start_lsn)
     , final_lsn(start_lsn)
-    , lsn_value(getLSNValue(start_lsn))
+    , lsn_value(parsePostgreSQLLSN(start_lsn))
     , max_block_size(max_block_size_)
     , schema_as_a_part_of_table_name(schema_as_a_part_of_table_name_)
 {
@@ -110,7 +111,7 @@ MaterializedPostgreSQLConsumer::MaterializedPostgreSQLConsumer(
     }
 
     LOG_TRACE(log, "Starting replication. LSN: {} (last: {}), storages: {}",
-              getLSNValue(current_lsn), getLSNValue(final_lsn), storages.size());
+              parsePostgreSQLLSN(current_lsn), parsePostgreSQLLSN(final_lsn), storages.size());
 }
 
 
@@ -1187,7 +1188,7 @@ void MaterializedPostgreSQLConsumer::syncTables()
     }
 
     LOG_DEBUG(log, "Table sync end for {} tables, last lsn: {} = {}, (attempted lsn {})",
-              synced_tables, current_lsn, getLSNValue(current_lsn), getLSNValue(final_lsn));
+              synced_tables, current_lsn, parsePostgreSQLLSN(current_lsn), parsePostgreSQLLSN(final_lsn));
 
     updateLsn();
 }
@@ -1213,7 +1214,7 @@ String MaterializedPostgreSQLConsumer::advanceLSN(std::shared_ptr<pqxx::nontrans
     pqxx::result result{tx->exec(query_str)};
 
     final_lsn = result[0][0].as<std::string>();
-    LOG_TRACE(log, "Advanced LSN up to: {}", getLSNValue(final_lsn));
+    LOG_TRACE(log, "Advanced LSN up to: {}", parsePostgreSQLLSN(final_lsn));
     committed = false;
     return final_lsn;
 }
@@ -1235,7 +1236,7 @@ bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const Stri
         auto table_start_lsn = new_table_with_lsn->second;
         chassert(!table_start_lsn.empty());
 
-        if (getLSNValue(current_lsn) >= getLSNValue(table_start_lsn))
+        if (parsePostgreSQLLSN(current_lsn) >= parsePostgreSQLLSN(table_start_lsn))
         {
             LOG_TRACE(log, "Synchronization is started for table: {} (start_lsn: {})", relation_name, table_start_lsn);
             waiting_list.erase(new_table_with_lsn);
@@ -1260,7 +1261,7 @@ bool MaterializedPostgreSQLConsumer::isSyncAllowed(Int32 relation_id, const Stri
     /// Table has received a valid lsn, but it is not yet at a position, from which synchronization is
     /// allowed. It is allowed only after lsn position, returned with snapshot, from which
     /// table was reloaded.
-    if (getLSNValue(current_lsn) >= getLSNValue(table_start_lsn))
+    if (parsePostgreSQLLSN(current_lsn) >= parsePostgreSQLLSN(table_start_lsn))
     {
         LOG_TRACE(log, "Synchronization is resumed for table: {} (start_lsn: {})",
                 relation_id_to_name[relation_id], table_start_lsn);
@@ -1395,7 +1396,7 @@ bool MaterializedPostgreSQLConsumer::consume()
 
             slot_empty = false;
             current_lsn = (*row)[0];
-            lsn_value = getLSNValue(current_lsn);
+            lsn_value = parsePostgreSQLLSN(current_lsn);
 
             try
             {

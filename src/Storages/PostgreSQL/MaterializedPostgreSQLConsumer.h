@@ -159,15 +159,6 @@ private:
         const String & relation_name,
         const String & skip_reason = "because its structure has changes");
 
-    /// lsn - log sequence number, like wal offset (64 bit).
-    static Int64 getLSNValue(const std::string & lsn)
-    {
-        UInt32 upper_half = 0;
-        UInt32 lower_half = 0;
-        std::sscanf(lsn.data(), "%X/%X", &upper_half, &lower_half); /// NOLINT
-        return (static_cast<Int64>(upper_half) << 32) + lower_half;
-    }
-
     LoggerPtr log;
     ContextPtr context;
     const std::string replication_slot_name, publication_name;
@@ -178,7 +169,7 @@ private:
 
     std::string current_lsn, final_lsn;
 
-    /// current_lsn converted from String to Int64 via getLSNValue().
+    /// current_lsn converted from String to UInt64 via `parsePostgreSQLLSN`.
     UInt64 lsn_value;
 
     size_t max_block_size;
