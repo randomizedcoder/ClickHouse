@@ -17,7 +17,7 @@ let
         echo "${description}"
         echo ""
         ${lib.concatMapStringsSep "\n" (
-          t: ''printf '%-16s %s\n' "${t}" "$(cat ${drvs.${t}}/count.txt 2>/dev/null || echo n/a)"''
+          t: ''printf '%-24s %s\n' "${t}" "$(cat ${drvs.${t}}/hidden/count.txt 2>/dev/null || cat ${drvs.${t}}/count.txt 2>/dev/null || echo n/a)"''
         ) names}
         echo ""
         echo "Reports: result/<tool>/report.txt"
@@ -45,5 +45,11 @@ in
 {
   quick = mkComposite "quick" "Source scanners, no build." quick;
   standard = mkComposite "standard" "Plus compile-DB linters and clang lifetime/escape analysis (scoped TUs)." standard;
+  # Not part of deep: two more clang-tidy runs (hours).
+  nolint = mkComposite "nolint" "Findings hidden by NOLINT markers (count = hidden findings; see <tool>/hidden/)." [
+    "clang-tidy-nolint"
+    "clang-tidy-repo-nolint"
+    "analyzer-on-nolint"
+  ];
   deep = mkComposite "deep" "Plus the path-sensitive analyser, ASan/UBSan smoke run and fuzzing." deep;
 }

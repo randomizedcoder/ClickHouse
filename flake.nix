@@ -18,6 +18,8 @@
 #                                   escape-semgrep escape-clang clang-tidy
 #                                   cppcheck clang-analyzer sanitizers
 #   nix build .#analysis-compile-db compile_commands.json + configured tree
+#   nix build .#analysis-nolint     clang-tidy with NOLINT markers removed:
+#                                   what the markers hide (nix/README.md)
 #
 # Fuzzing (libFuzzer + ASan + UBSan; ClickHouse's in-tree harnesses plus
 # nix/fuzz/harness/):

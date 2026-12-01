@@ -108,6 +108,41 @@ escaping its scope. Three layers, from cheap to precise:
    Semgrep cannot express it: its C++ parser does not match
    `ThreadPool pool(...);` declarations.
 
+## NOLINT audit
+
+`nix build .#analysis-nolint` finds what `NOLINT` markers hide. A bare
+`// NOLINT` turns off every clang-tidy check on its line, including checks
+added later. The size-suffix overflow in `readTextWithSizeSuffix` hid behind
+one for years.
+
+- clang-tidy has no option to ignore `NOLINT`, so `analysis-compile-db-nolint`
+  copies the compile DB tree and removes every marker. Only the marker text
+  goes, so line numbers stay the same.
+- `tools/nolint-audit` is a small std-only Rust tool. `ripgrep` finds the files.
+  It indexes the lines each marker covers (`NOLINT`, `NOLINTNEXTLINE`,
+  `NOLINTBEGIN`/`NOLINTEND`), strips the markers, and classifies findings. Its
+  table-driven tests run when it builds.
+- The targets:
+
+| target | what it runs |
+|---|---|
+| `analysis-clang-tidy-nolint` | `configs/clang-tidy.yaml` (bug-finding checks) on the stripped tree |
+| `analysis-clang-tidy-repo-nolint` | the repo's `.clang-tidy` on the stripped tree |
+| `analysis-analyzer-on-nolint` | classifies the `clang-analyzer` report; the analyser ignores `NOLINT` anyway |
+
+Each target writes `hidden/`:
+
+- `hidden.txt`: findings on lines a marker covered. `bare` means a bare
+  marker hid it; `named-match` means the marker names that check (hidden on
+  purpose). Start with `bare`.
+- `by-check.txt`: hidden findings per check.
+- `bare-nolint-suggest.txt`: for each bare marker, the checks it really
+  hides, as `NOLINT(check,...)`. `none-found` means its file had findings,
+  but none under this marker, so it is probably stale. `not-analysed` means
+  its file had no findings, so we cannot tell.
+
+`analysis-nolint` is not part of `analysis-deep`: it adds two clang-tidy runs.
+
 ## Fuzz harnesses
 
 ClickHouse's own libFuzzer harnesses (the binaries the CI fuzzer job runs),

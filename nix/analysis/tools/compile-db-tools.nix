@@ -17,7 +17,16 @@
 # coverage.txt lists only TUs that genuinely failed (usually a generated
 # header the compile DB did not produce).
 #
-{ pkgs, lib, analysisLib, compileDb, scope }:
+{
+  pkgs,
+  lib,
+  analysisLib,
+  compileDb,
+  scope,
+  compileDbNolint,
+  nolintAudit,
+  repoClangTidy,
+}:
 
 let
   llvm = pkgs.llvmPackages_22;
@@ -46,6 +55,20 @@ let
       };
     in
     analysisLib.mkCompileDbReport name runner compileDb;
+
+  mkNolintTool =
+    name: args:
+    let
+      runner = pkgs.writeShellApplication {
+        name = "run-${name}";
+        runtimeInputs = [ pkgs.python3 pkgs.coreutils llvm.clang-tools nolintAudit ];
+        text = ''
+          python3 ${driver}/tu-driver.py clang-tidy "$1" "$2" ${scopeJson} ${lib.escapeShellArgs args}
+          nolint-audit classify "$1/nolint-index.tsv" "$2/unique.txt" "$2/hidden"
+        '';
+      };
+    in
+    analysisLib.mkCompileDbReport name runner compileDbNolint;
 
   pythonClang = pkgs.python3.withPackages (p: [ p.libclang ]);
 
@@ -118,4 +141,18 @@ in
   ] [ ];
 
   escape-clang = analysisLib.mkCompileDbReport "escape-clang" escapeRunner compileDb;
+
+  # NOLINT audit: clang-tidy on the tree with every marker removed
+  # (../compile-db-nolint.nix), then keep only findings on lines a marker
+  # covered. Output adds hidden.txt, bare-nolint-suggest.txt and summary.txt
+  # under $out/hidden/.
+  clang-tidy-nolint = mkNolintTool "clang-tidy-nolint" [
+    "--config-file=${../configs/clang-tidy.yaml}"
+  ];
+  # The repo's own .clang-tidy: shows which check each bare NOLINT really
+  # hides, or that it hides nothing.
+  clang-tidy-repo-nolint = mkNolintTool "clang-tidy-repo-nolint" [
+    "--config-file=${repoClangTidy}"
+    "--warnings-as-errors=-*"
+  ];
 }

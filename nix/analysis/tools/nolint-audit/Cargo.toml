@@ -1,0 +1,11 @@
+[package]
+name = "nolint-audit"
+version = "0.1.0"
+edition = "2021"
+description = "Index, strip and classify clang-tidy NOLINT markers"
+license = "Apache-2.0"
+
+[dependencies]
+
+[profile.release]
+debug = false

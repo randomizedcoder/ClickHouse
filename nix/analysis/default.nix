@@ -22,8 +22,26 @@ let
   scope = import ./scope.nix;
 
   semgrep = import ./tools/semgrep.nix { inherit pkgs analysisLib; };
+  nolintAudit = import ./tools/nolint-audit.nix { inherit pkgs; };
+  compileDbNolint = import ./compile-db-nolint.nix { inherit pkgs compileDb nolintAudit; };
+
   dbTools = import ./tools/compile-db-tools.nix {
-    inherit pkgs lib analysisLib compileDb scope;
+    inherit pkgs lib analysisLib compileDb scope compileDbNolint nolintAudit;
+    repoClangTidy = ../../.clang-tidy;
+  };
+
+  # The analyser runs as `clang --analyze`, which ignores NOLINT, so its
+  # existing report only needs classifying: no new analysis run.
+  analyzer-on-nolint = pkgs.runCommand "analysis-analyzer-on-nolint" {
+    nativeBuildInputs = [ nolintAudit ];
+  } ''
+    nolint-audit classify ${compileDbNolint}/nolint-index.tsv ${dbTools.clang-analyzer}/unique.txt $out/hidden
+    cp $out/hidden/count.txt $out/count.txt
+  '';
+
+  nolintReports = {
+    inherit (dbTools) clang-tidy-nolint clang-tidy-repo-nolint;
+    inherit analyzer-on-nolint;
   };
 
   tools = {
@@ -44,7 +62,7 @@ let
 
   composites = import ./composites.nix {
     inherit pkgs lib;
-    reports = tools // {
+    reports = tools // nolintReports // {
       inherit (fuzz) fuzz-run;
     };
   };
@@ -52,7 +70,11 @@ in
 {
   targets =
     lib.mapAttrs' (name: value: lib.nameValuePair "analysis-${name}" value) (tools // composites)
+    // lib.mapAttrs' (name: value: lib.nameValuePair "analysis-${name}" value) nolintReports
     // {
       analysis-compile-db = compileDb;
+      analysis-compile-db-nolint = compileDbNolint;
+      analysis-nolint = composites.nolint;
+      nolint-audit = nolintAudit;
     };
 }
