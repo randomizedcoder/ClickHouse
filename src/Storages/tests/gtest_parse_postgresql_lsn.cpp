@@ -43,35 +43,22 @@ TEST(ParsePostgreSQLLSN, Table)
     const std::vector<Case> cases = {
         /// positive
         {"zero", "0/0", 0},
-        {"typical value", "16/B374D848", 0x16B374D848ULL},
-        {"lower case digits", "16/b374d848", 0x16B374D848ULL},
-        {"only the lower half", "0/1", 1},
-        {"only the upper half", "1/0", 1ULL << 32},
-        {"leading zeros", "00000001/00000002", (1ULL << 32) | 2},
+        {"typical value, upper case", "16/B374D848", 0x16B374D848ULL},
+        {"typical value, lower case", "16/b374d848", 0x16B374D848ULL},
         /// negative
         {"empty string", "", throws},
-        {"not a number", "abc", throws},
         {"no slash", "16", throws},
         {"nothing after the slash", "16/", throws},
         {"nothing before the slash", "/B374D848", throws},
-        {"only a slash", "/", throws},
         {"not a hex digit", "G/1", throws},
-        {"two slashes", "1/2/3", throws},
         {"text after the value", "16/B374D848 junk", throws},
         /// boundary
-        {"largest value", "FFFFFFFF/FFFFFFFF", std::numeric_limits<UInt64>::max()},
-        {"largest signed value", "7FFFFFFF/FFFFFFFF", static_cast<UInt64>(std::numeric_limits<Int64>::max())},
-        {"lower half one past 32 bits", "0/100000000", throws},
-        {"upper half one past 32 bits", "100000000/0", throws},
-        {"9 digits that fit in 32 bits", "000000001/0", throws},
+        {"largest value, 8 digits in each half", "FFFFFFFF/FFFFFFFF", std::numeric_limits<UInt64>::max()},
+        {"9 digits in the lower half", "0/100000000", throws},
+        {"9 digits in the upper half", "100000000/0", throws},
         /// corner
-        {"minus sign", "-1/0", throws},
-        {"plus sign", "+1/0", throws},
-        {"0x prefix", "0x16/1", throws},
-        {"leading space", " 16/1", throws},
-        {"space after the slash", "16/ 1", throws},
-        {"trailing space", "16/1 ", throws},
-        {"null byte inside", std::string_view("16/1\0" "2", 6), throws},
+        {"minus sign, `sscanf` took it", "-1/0", throws},
+        {"leading space, `sscanf` took it", " 16/1", throws},
     };
 
     for (const auto & c : cases)

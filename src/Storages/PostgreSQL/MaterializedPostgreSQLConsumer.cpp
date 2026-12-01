@@ -111,7 +111,7 @@ MaterializedPostgreSQLConsumer::MaterializedPostgreSQLConsumer(
     }
 
     LOG_TRACE(log, "Starting replication. LSN: {} (last: {}), storages: {}",
-              parsePostgreSQLLSN(current_lsn), parsePostgreSQLLSN(final_lsn), storages.size());
+              current_lsn, final_lsn, storages.size());
 }
 
 
@@ -1187,8 +1187,8 @@ void MaterializedPostgreSQLConsumer::syncTables()
         tables_to_sync.erase(table_name);
     }
 
-    LOG_DEBUG(log, "Table sync end for {} tables, last lsn: {} = {}, (attempted lsn {})",
-              synced_tables, current_lsn, parsePostgreSQLLSN(current_lsn), parsePostgreSQLLSN(final_lsn));
+    LOG_DEBUG(log, "Table sync end for {} tables, last lsn: {}, (attempted lsn {})",
+              synced_tables, current_lsn, final_lsn);
 
     updateLsn();
 }
@@ -1214,7 +1214,7 @@ String MaterializedPostgreSQLConsumer::advanceLSN(std::shared_ptr<pqxx::nontrans
     pqxx::result result{tx->exec(query_str)};
 
     final_lsn = result[0][0].as<std::string>();
-    LOG_TRACE(log, "Advanced LSN up to: {}", parsePostgreSQLLSN(final_lsn));
+    LOG_TRACE(log, "Advanced LSN up to: {}", final_lsn);
     committed = false;
     return final_lsn;
 }
