@@ -9920,7 +9920,7 @@ MergeTreeData::DataPartPtr MergeTreeData::getActiveContainingPart(
 
 void MergeTreeData::swapActivePart(MergeTreeData::DataPartPtr part_copy, DataPartsLock & lock)
 {
-    for (auto original_active_part : getDataPartsStateRange(DataPartState::Active)) // NOLINT (copy is intended)
+    for (auto original_active_part : getDataPartsStateRange(DataPartState::Active)) // NOLINT(performance-for-range-copy): copy is intended
     {
         if (part_copy->name == original_active_part->name)
         {
