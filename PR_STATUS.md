@@ -259,7 +259,7 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
   - `perf.py`, `master` against the fix, 40 runs, payload 2 KiB: 0.544 s and 0.561 s (+3.1 %), inside the noise. Payload 128 bytes, 25 runs: -5.6 % and -2.7 %; the two control queries without marshalling moved -6.8 % and +9.8 %, so this is noise.
   - CPU time inside the function (profiler, 30 queries on each server): about 54 ms for each query before and after.
   - Result: no measurable cost. Logs: `build/test_perf_detached_blob*.log`. Binaries: `tmp/perf/{base,fix}/clickhouse` (5.5 GB each, can be deleted).
-- **#10 follow-up:** branch `query-plan-step-size-limits` (worktree `tmp/step-wt`), pushed, no PR yet (description in `tmp/pr-body-step-size-limits.md`, needs approval).
+- **#10 follow-up:** branch `query-plan-step-size-limits` (worktree `tmp/step-wt`), draft PR #12 in the fork (2026-12-03), linked from #10 with a `Related:` line.
   - Checks for 7 counts: keys, grouping sets and used keys in `AggregatingStep::deserialize`; window functions, argument names and parameters in `WindowStep.cpp`; columns in `deserializeSortDescription` (found during this work).
   - Test: `src/Processors/QueryPlan/tests/gtest_query_plan_step_deserialize_counts.cpp`, 26 rows. Before: 16 failures (all limit + 1 and 2^62 rows). After: passes.
   - Commits: `8aaab9498d9` (test), `4ef41dcb6d8` (fix).
@@ -284,8 +284,9 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 - [x] Same unchecked counts in `AggregatingStep.cpp` and `WindowStep.cpp`: fixed in branch `query-plan-step-size-limits`
 - [x] #9: performance test added and measured (2026-12-03)
 - [x] #8–#11: updated PR descriptions applied (2026-12-03)
-- [ ] #9: add the performance result to the description (needs approval)
-- [ ] Draft PR for `query-plan-step-size-limits`, then a `Related:` line in #10 (needs approval)
+- [x] #9: the performance table is in the description (2026-12-03)
+- [x] Draft PR #12 for `query-plan-step-size-limits`, with `Related:` lines in #10 and #12
+- [x] #8, #10, #11, #12: the changelog entry part says "Changelog entry is not required." (2026-12-03)
 - [ ] Delete the branch `fix-size-suffix-overflow` (merged upstream); the main checkout is on it now
 - [ ] Optional: fix the liburing probe in the nix dev shell
 - [ ] Local: undo the `contrib/liburing-cmake/CMakeLists.txt` change when `build/` is no longer needed
