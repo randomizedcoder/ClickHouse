@@ -2891,21 +2891,21 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         {
             auto exception = Exception::createRuntime(ErrorCodes::AUTHENTICATION_FAILED, e.message());
             session->onAuthenticationFailure(/* user_name= */ std::nullopt, getClientAddressNoThrow(), exception);
-            throw exception; /// NOLINT
+            throw exception; /// NOLINT(cert-err09-cpp,cert-err61-cpp,misc-throw-by-value-catch-by-reference)
         }
 
         if (salt.empty() || cluster_secret.empty())
         {
             auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED, "Interserver authentication failed (no salt/cluster secret)");
             session->onAuthenticationFailure(/* user_name= */ std::nullopt, getClientAddressNoThrow(), exception);
-            throw exception; /// NOLINT
+            throw exception; /// NOLINT(cert-err09-cpp,cert-err61-cpp,misc-throw-by-value-catch-by-reference)
         }
 
         if (!nonce.has_value())
         {
             auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED, "Interserver authentication failed (no nonce)");
             session->onAuthenticationFailure(/* user_name= */ std::nullopt, getClientAddressNoThrow(), exception);
-            throw exception; /// NOLINT
+            throw exception; /// NOLINT(cert-err09-cpp,cert-err61-cpp,misc-throw-by-value-catch-by-reference)
         }
 
         /// `StringWithMemoryTracking` so the duplicate of the (potentially
@@ -2938,7 +2938,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         {
             auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED, "Interserver authentication failed");
             session->onAuthenticationFailure(/* user_name */ std::nullopt, getClientAddressNoThrow(), exception);
-            throw exception; /// NOLINT
+            throw exception; /// NOLINT(cert-err09-cpp,cert-err61-cpp,misc-throw-by-value-catch-by-reference)
         }
 
         /// NOTE Usually we get some fields of client_info (including initial_address and initial_user) from user input,
