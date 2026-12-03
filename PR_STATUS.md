@@ -236,13 +236,26 @@ Method for the first three: the first commit has only a table-driven test, and i
 - Result: 37 removed, 9 kept with the name of the check. The first list was wrong for 7 lines: they hide a real finding (`Server.cpp:1436` `concurrency-mt-unsafe`, `DateLUTImpl.h:1638` `modernize-use-nodiscard`, `IObjectStorage.h:593` `google-default-arguments`, `TCPHandler.cpp` 4 lines `misc-throw-by-value-catch-by-reference`). The other 2 are the planned `bugprone-parent-virtual-call` lines in `Server.cpp` and `Keeper.cpp`.
 - Check: clang-tidy with the repo `.clang-tidy` on 21 source files; no finding on a changed line.
 - Commits: `c9d07c1801b` (names), `2bd17450bbe` (removals).
-- Open point: in 4 files the local clang-tidy reports one compile error in a `boost` header (`__cxa_get_globals`). The files are still analysed, but CI is the final proof.
+### Review of #8–#11 (2026-12-03)
+
+Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted; the work was in the tests and the proof.
+
+- **#8:** the waiting job used the promise of the test by reference. Now it owns a shared future by value, and a scope guard releases it and waits for the pool on every way out. Commit `7b8f92a29d6`, pushed. Not done: a move-only rvalue row (the PR does not claim it).
+- **#9:** all rows used one buffer. Now the test reads through a reader that gives small pieces: 10000 bytes in pieces of 7 and of 1, a payload that ends at the end of a piece, a stream that ends after many pieces, and a check that the next value stays unread. 10 rows. Commit `d0a06ed3b27`, pushed.
+- **#9, open:** a SQL performance test for large valid columns. Reviewer's draft: `tmp/pr9-detached-blob-performance.xml`, not run. First confirm that the query reaches `SerializationDetached::deserializeBinaryBulk`; then compare base and fix with `perf.py`.
+- **#10:** the round trip is now a table with `count` and `quantile(0.5)(x)` in both layouts. Commit `e103d45b2af`, pushed.
+- **#10, open:** the unchecked counts in `AggregatingStep.cpp` and `WindowStep.cpp` need a fix or an issue with a `Related:` link. Waiting for a decision.
+- **#11:** clean clang-tidy run on all 21 files (`tmp/stale-tidy/final2/`): no compile error, no finding on the 48 changed lines. 7 `clang-analyzer-deadcode.DeadStores` warnings on lines the PR does not touch.
+- **Cause of the old `__cxa_get_globals` error:** the nix `clang-tidy` wrapper script adds the gcc `libstdc++` headers through `CPLUS_INCLUDE_PATH`. The fix is to call `clang-tidy-unwrapped` without `CPATH`, `C_INCLUDE_PATH` and `CPLUS_INCLUDE_PATH`. `-nostdinc++` does not help.
+- Local test run after the changes: `unit_tests_dbms`, all three filters pass (`build/test_*_review.log`).
+- PR descriptions: updated drafts in `tmp/pr-body-*.md`, not applied yet (need approval).
 
 ### Bug in the audit driver (branch `nix-nolint-audit`)
 
 - `nix/analysis/drivers/tu-driver.py` takes the include paths of the **first** file and adds them to every file as `-isystem`. This changes the include order: for some files the `config.h` of `snappy` wins, the file does not compile, and findings in headers are lost.
 - Effect: "stale" results from that driver are not safe. This is why 7 markers were wrongly listed as stale.
 - Workaround used here: `tmp/stale-tidy/retry/run_tidy.py` (adds only the system paths of the compiler wrapper).
+- Second problem for the same driver: the `clang-tidy` wrapper and `CPLUS_INCLUDE_PATH` (see the review section above).
 - Not fixed yet in `nix-nolint-audit`. The other audit numbers from that driver should be checked again after a fix.
 
 ## Open items
@@ -254,7 +267,9 @@ Method for the first three: the first commit has only a table-driven test, and i
 - [x] Branch `remove-stale-nolint`: 37 stale markers removed, 9 named (2026-12-03)
 - [x] Four draft PRs in the fork: #8, #9, #10, #11 (2026-12-03)
 - [ ] Fix the include order bug in `tu-driver.py` on `nix-nolint-audit`, then run the audit numbers again
-- [ ] Same unchecked counts in `AggregatingStep.cpp:1605-1619` and `WindowStep.cpp:303-335`
+- [ ] Same unchecked counts in `AggregatingStep.cpp:1605-1619` and `WindowStep.cpp:303-335`: fix branch or issue, then a `Related:` link in #10
+- [ ] #9: run the performance test draft (`tmp/pr9-detached-blob-performance.xml`) against base and fix
+- [ ] #8–#11: apply the updated PR descriptions after approval
 - [ ] Delete the branch `fix-size-suffix-overflow` (merged upstream); the main checkout is on it now
 - [ ] Optional: fix the liburing probe in the nix dev shell
 - [ ] Local: undo the `contrib/liburing-cmake/CMakeLists.txt` change when `build/` is no longer needed
