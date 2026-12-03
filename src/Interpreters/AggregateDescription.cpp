@@ -5,6 +5,7 @@
 #include <Interpreters/AggregateDescription.h>
 #include <Analyzer/TableQualifiers.h>
 #include <Core/Block.h>
+#include <Core/Defines.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/JSONBuilder.h>
@@ -21,6 +22,21 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int TOO_LARGE_ARRAY_SIZE;
+}
+
+namespace
+{
+
+/// The counts come from the network, so check them before memory is allocated for them.
+void checkDeserializedCount(UInt64 count, std::string_view what)
+{
+    if (count > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+            "Suspiciously many {} ({}) in a serialized aggregate description (maximum: {})",
+            what, count, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
+}
+
 }
 
 void AggregateDescription::explain(WriteBuffer & out, const std::string & prefix, size_t additonal_indent) const
@@ -217,6 +233,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
+    checkDeserializedCount(num_aggregates, "aggregates");
     aggregates.resize(num_aggregates);
     for (auto & aggregate : aggregates)
     {
@@ -224,6 +241,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
+        checkDeserializedCount(num_args, "arguments");
         aggregate.argument_names.resize(num_args);
 
         DataTypes argument_types;
@@ -240,6 +258,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
+        checkDeserializedCount(num_params, "parameters");
         aggregate.parameters.resize(num_params);
         for (auto & param : aggregate.parameters)
             param = readFieldBinary(in);
@@ -280,6 +299,7 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
+    checkDeserializedCount(num_aggregates, "aggregates");
     aggregates.resize(num_aggregates);
     for (auto & aggregate : aggregates)
     {
@@ -290,6 +310,7 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
 
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
+        checkDeserializedCount(num_args, "arguments");
         DataTypes argument_types;
         argument_types.reserve(num_args);
         for (size_t arg_num = 0; arg_num < num_args; ++arg_num)
@@ -297,6 +318,7 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
+        checkDeserializedCount(num_params, "parameters");
         aggregate.parameters.resize(num_params);
         for (auto & param : aggregate.parameters)
             param = readFieldBinary(in);
