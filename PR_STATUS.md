@@ -8,7 +8,7 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 
 - **Merged upstream:** #135879 (size suffix overflow), approved and merged by a maintainer on 2026-12-01, merge commit `c8f872209f2`.
 - **Open upstream:** #136086 (use-after-move in `ParallelParsingInputFormat`). Labels `comp-formats` and `external` only, so the full CI has not run (a maintainer must add `can be tested`). No review yet.
-- **Open on the fork:** #2 (to be split, see the plan), #3, #4 and #6.
+- **Open on the fork:** #2 (to be split, see the plan), #3, #4 and #6; drafts #8, #9, #10 and #11.
 - **Closed on the fork:** #1, #5 and #7 (all moved upstream).
 
 | Item | Repo | Branch | Status | Next action |
@@ -21,10 +21,10 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 | #4 Stop the ForkProcessor loop after the chunk is moved (https://github.com/randomizedcoder/ClickHouse/pull/4) | randomizedcoder/ClickHouse | fork-processor-move-last | Open (fork) | Review on the fork, then decide on upstream |
 | [#136086](https://github.com/ClickHouse/ClickHouse/pull/136086) Fix use-after-move in `ParallelParsingInputFormat` (was fork [#5](https://github.com/randomizedcoder/ClickHouse/pull/5), closed 2026-12-01) | ClickHouse/ClickHouse | parallel-parsing-use-after-move | Open (upstream), waiting for the `can be tested` label and CI | Head `83a78e1b890` since 2026-12-01: SQL test `05979_parallel_parsing_defaults_several_chunks` added after reviewer feedback (4 cases; went through fork #7, now closed), description updated, reply posted. Check the CI run on the new head (tidy and style first), then wait for a maintainer review |
 | #6 Keep the block reference when a non-const FieldRef is copied (https://github.com/randomizedcoder/ClickHouse/pull/6) | randomizedcoder/ClickHouse | fieldref-copy-keeps-block | Open (fork) | Functional tests done 2026-11-30, no regression seen. Review on the fork, then decide on upstream |
-| `schedule-from-thread-pool-lvalue`: `scheduleFromThreadPoolUnsafe` owns its task | randomizedcoder/ClickHouse | `schedule-from-thread-pool-lvalue` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
-| `detached-blob-read-growing`: do not allocate the BLOB size from the other server in advance | randomizedcoder/ClickHouse | `detached-blob-read-growing` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
-| `aggregate-description-size-limits`: check the counts in a serialized `AggregateDescription` | randomizedcoder/ClickHouse | `aggregate-description-size-limits` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
-| `remove-stale-nolint`: remove 37 stale bare markers, name 9 | randomizedcoder/ClickHouse | `remove-stale-nolint` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
+| [#8](https://github.com/randomizedcoder/ClickHouse/pull/8) `scheduleFromThreadPoolUnsafe` owns its task | randomizedcoder/ClickHouse | `schedule-from-thread-pool-lvalue` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
+| [#9](https://github.com/randomizedcoder/ClickHouse/pull/9) do not allocate the BLOB size from the other server in advance | randomizedcoder/ClickHouse | `detached-blob-read-growing` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
+| [#10](https://github.com/randomizedcoder/ClickHouse/pull/10) check the counts in a serialized `AggregateDescription` | randomizedcoder/ClickHouse | `aggregate-description-size-limits` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
+| [#11](https://github.com/randomizedcoder/ClickHouse/pull/11) remove 37 stale bare markers, name 9 | randomizedcoder/ClickHouse | `remove-stale-nolint` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
 
 ## Upstream PR #135879
 
@@ -194,10 +194,12 @@ Result: the analysis has **no new defect** that lacks a PR. One new piece of wor
 
 ## Four test-first branches (2026-12-03)
 
-All four are in the fork only. Draft PR numbers: to be added after the PR bodies are approved.
+All four are in the fork only, as draft PRs #8, #9, #10 and #11.
 Method for the first three: the first commit has only a table-driven test, and it fails on `master`; the fix commits make it pass. Both runs were done locally (`unit_tests_dbms`, logs in `build/test_*_before.log` and `build/test_*_after.log`).
 
 ### `schedule-from-thread-pool-lvalue`
+
+- Draft PR: [#8](https://github.com/randomizedcoder/ClickHouse/pull/8), created 2026-12-03.
 
 - Problem: `scheduleFromThreadPoolUnsafe` did not own its task. A const lvalue task was kept by reference, so the pool thread ran the object of the caller. A non-const lvalue task did not compile. `std::move` on a forwarding reference was hidden by a bare `NOLINT`.
 - Test: `src/Common/tests/gtest_schedule_from_thread_pool_unsafe.cpp`. One pool thread is kept busy, so the test can count copies before the task runs. It also records which object ran.
@@ -208,6 +210,8 @@ Method for the first three: the first commit has only a table-driven test, and i
 
 ### `detached-blob-read-growing`
 
+- Draft PR: [#9](https://github.com/randomizedcoder/ClickHouse/pull/9), created 2026-12-03.
+
 - Problem: `SerializationDetached::deserializeBinaryBulk` allocated the size sent by the other server before it read the data.
 - Test: `src/DataTypes/Serializations/tests/gtest_serialization_detached_blob_size.cpp`, 6 rows.
 - Before: 3 failures. Sizes 2^62 + 1 and 2^64 - 1 gave `LOGICAL_ERROR` (code 49); size 1 TiB with 3 bytes of data allocated 1 TiB. After: passes; all three give `CANNOT_READ_ALL_DATA` and the allocation stays under 4096 bytes.
@@ -216,6 +220,8 @@ Method for the first three: the first commit has only a table-driven test, and i
 
 ### `aggregate-description-size-limits`
 
+- Draft PR: [#10](https://github.com/randomizedcoder/ClickHouse/pull/10), created 2026-12-03.
+
 - Problem: six counts in a serialized `AggregateDescription` were used for `resize` and `reserve` without a check. Hardening only (needs `process_query_plan_packet`, off by default).
 - Test: `src/Interpreters/tests/gtest_aggregate_description_deserialize.cpp`, 20 rows plus a round trip.
 - Before: 12 failures. 6 rows with 2^62 gave `std::length_error`; 6 rows with limit + 1 were accepted and failed later at the end of the stream. After: passes; all 12 give `TOO_LARGE_ARRAY_SIZE`.
@@ -223,6 +229,8 @@ Method for the first three: the first commit has only a table-driven test, and i
 - Follow-up, not done: the same pattern in `AggregatingStep.cpp:1605-1619` and `WindowStep.cpp:303-335`.
 
 ### `remove-stale-nolint`
+
+- Draft PR: [#11](https://github.com/randomizedcoder/ClickHouse/pull/11), created 2026-12-03.
 
 - Scope: 46 of the 47 bare markers from `tmp/stale-bare-both.txt` (`HashTable.h:1203` is left for fork #2).
 - Result: 37 removed, 9 kept with the name of the check. The first list was wrong for 7 lines: they hide a real finding (`Server.cpp:1436` `concurrency-mt-unsafe`, `DateLUTImpl.h:1638` `modernize-use-nodiscard`, `IObjectStorage.h:593` `google-default-arguments`, `TCPHandler.cpp` 4 lines `misc-throw-by-value-catch-by-reference`). The other 2 are the planned `bugprone-parent-virtual-call` lines in `Server.cpp` and `Keeper.cpp`.
@@ -244,7 +252,7 @@ Method for the first three: the first commit has only a table-driven test, and i
 - [ ] Choose the next PR for upstream. Candidates: fork #6, fork #3, the marker renames from #2, the 47 stale markers, fork #4
 - [ ] Split fork #2 into small branches (plan above)
 - [x] Branch `remove-stale-nolint`: 37 stale markers removed, 9 named (2026-12-03)
-- [ ] Create the four draft PRs in the fork after the bodies are approved (`tmp/pr-body-*.md`)
+- [x] Four draft PRs in the fork: #8, #9, #10, #11 (2026-12-03)
 - [ ] Fix the include order bug in `tu-driver.py` on `nix-nolint-audit`, then run the audit numbers again
 - [ ] Same unchecked counts in `AggregatingStep.cpp:1605-1619` and `WindowStep.cpp:303-335`
 - [ ] Delete the branch `fix-size-suffix-overflow` (merged upstream); the main checkout is on it now
