@@ -8,6 +8,7 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 
 - **Merged upstream:** #135879 (size suffix overflow), approved and merged by a maintainer on 2026-12-01, merge commit `c8f872209f2`.
 - **Open upstream:** #136086 (use-after-move in `ParallelParsingInputFormat`). Labels `comp-formats` and `external` only, so the full CI has not run (a maintainer must add `can be tested`). No review yet.
+- **Open upstream:** #137174 (`scheduleFromThreadPoolUnsafe` owns its task; same branch as fork #8). Opened 2026-12-03, ready for review. We pause here and wait for the reaction before the next upstream PR.
 - **Open on the fork:** #2 (to be split, see the plan), #3, #4 and #6; drafts #8, #9, #10 and #11.
 - **Closed on the fork:** #1, #5 and #7 (all moved upstream).
 
@@ -20,6 +21,7 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 | #3 Throw on a bad PostgreSQL LSN instead of returning a wrong value (https://github.com/randomizedcoder/ClickHouse/pull/3) | randomizedcoder/ClickHouse | fix-postgresql-lsn-parse | Open (fork) | Review on the fork, then decide on upstream |
 | #4 Stop the ForkProcessor loop after the chunk is moved (https://github.com/randomizedcoder/ClickHouse/pull/4) | randomizedcoder/ClickHouse | fork-processor-move-last | Open (fork) | Review on the fork, then decide on upstream |
 | [#136086](https://github.com/ClickHouse/ClickHouse/pull/136086) Fix use-after-move in `ParallelParsingInputFormat` (was fork [#5](https://github.com/randomizedcoder/ClickHouse/pull/5), closed 2026-12-01) | ClickHouse/ClickHouse | parallel-parsing-use-after-move | Open (upstream), waiting for the `can be tested` label and CI | Head `83a78e1b890` since 2026-12-01: SQL test `05979_parallel_parsing_defaults_several_chunks` added after reviewer feedback (4 cases; went through fork #7, now closed), description updated, reply posted. Check the CI run on the new head (tidy and style first), then wait for a maintainer review |
+| [#137174](https://github.com/ClickHouse/ClickHouse/pull/137174) Let `scheduleFromThreadPoolUnsafe` own its task (also fork [#8](https://github.com/randomizedcoder/ClickHouse/pull/8)) | ClickHouse/ClickHouse | schedule-from-thread-pool-lvalue | Open (upstream) since 2026-12-03, ready for review | Head `7b8f92a29d6`. Merges cleanly into upstream `master`. Wait for the labels, CI and the first reaction |
 | #6 Keep the block reference when a non-const FieldRef is copied (https://github.com/randomizedcoder/ClickHouse/pull/6) | randomizedcoder/ClickHouse | fieldref-copy-keeps-block | Open (fork) | Functional tests done 2026-11-30, no regression seen. Review on the fork, then decide on upstream |
 | [#8](https://github.com/randomizedcoder/ClickHouse/pull/8) `scheduleFromThreadPoolUnsafe` owns its task | randomizedcoder/ClickHouse | `schedule-from-thread-pool-lvalue` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
 | [#9](https://github.com/randomizedcoder/ClickHouse/pull/9) do not allocate the BLOB size from the other server in advance | randomizedcoder/ClickHouse | `detached-blob-read-growing` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
@@ -276,6 +278,8 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 
 - [x] Upstream #135879: merged 2026-12-01
 - [ ] Upstream #136086: head `83a78e1b890` with the SQL test (2026-12-01). Needs the `can be tested` label from a maintainer; then check CI (tidy and style first) and watch for the review
+- [ ] Upstream #137174: opened 2026-12-03. Wait for the reaction; no other PR goes upstream before that
+- [ ] Before fork #9 to #12 go upstream: the description needs the line `Changelog category: ...` (upstream CI fails without it)
 - [ ] Choose the next PR for upstream. Candidates: fork #6, fork #3, the marker renames from #2, the 47 stale markers, fork #4
 - [ ] Split fork #2 into small branches (plan above)
 - [x] Branch `remove-stale-nolint`: 37 stale markers removed, 9 named (2026-12-03)
