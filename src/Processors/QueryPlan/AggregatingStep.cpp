@@ -40,6 +40,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
 #include <Common/typeid_cast.h>
+#include <Core/Defines.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/SettingsEnums.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -94,6 +95,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 static bool memoryBoundMergingWillBeUsed(
@@ -1561,6 +1563,15 @@ void AggregatingStep::serialize(Serialization & ctx) const
     }
 }
 
+/// The counts come from the network, so check them before memory is allocated for them.
+static void checkDeserializedCount(UInt64 count, std::string_view what)
+{
+    if (count > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+            "Suspiciously many {} ({}) in a serialized `AggregatingStep` (maximum: {})",
+            what, count, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
+}
+
 QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 {
     if (ctx.input_headers.size() != 1)
@@ -1602,6 +1613,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
+    checkDeserializedCount(num_keys, "keys");
     Names keys(num_keys);
     for (auto & key : keys)
         readStringBinary(key, ctx.in);
@@ -1611,11 +1623,13 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
     {
         UInt64 num_groups = 0;
         readVarUInt(num_groups, ctx.in);
+        checkDeserializedCount(num_groups, "grouping sets");
         for (size_t group_num = 0; group_num < num_groups; ++group_num)
         {
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
+            checkDeserializedCount(num_used_keys, "used keys");
             grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
             for (auto & used_key : grouping_set.used_keys)

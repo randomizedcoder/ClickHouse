@@ -3,6 +3,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
+#include <Core/Defines.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/IDataType.h>
 #include <IO/Operators.h>
@@ -27,6 +28,7 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 namespace QueryPlanSerializationSetting
@@ -294,11 +296,21 @@ static void serializeWindowFunctions(
     }
 }
 
+/// The counts come from the network, so check them before memory is allocated for them.
+static void checkDeserializedCount(UInt64 count, std::string_view what)
+{
+    if (count > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+            "Suspiciously many {} ({}) in a serialized `WindowStep` (maximum: {})",
+            what, count, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
+}
+
 static VectorWithMemoryTracking<WindowFunctionDescription>
 deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 {
     UInt64 num_functions = 0;
     readVarUInt(num_functions, in);
+    checkDeserializedCount(num_functions, "window functions");
 
     VectorWithMemoryTracking<WindowFunctionDescription> window_functions(num_functions);
     for (auto & func : window_functions)
@@ -307,6 +319,7 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 
         UInt64 num_argument_names = 0;
         readVarUInt(num_argument_names, in);
+        checkDeserializedCount(num_argument_names, "argument names");
         func.argument_names.resize(num_argument_names);
         for (auto & argument_name : func.argument_names)
             readStringBinary(argument_name, in);
@@ -332,6 +345,7 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 
         UInt64 num_parameters = 0;
         readVarUInt(num_parameters, in);
+        checkDeserializedCount(num_parameters, "parameters");
         func.function_parameters.resize(num_parameters);
         for (auto & param : func.function_parameters)
             param = readFieldBinary(in);
