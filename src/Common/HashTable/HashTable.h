@@ -1080,7 +1080,7 @@ protected:
     };
 
     template <typename Derived, bool is_const>
-    class iterator_base /// NOLINT
+    class iterator_base
     {
         using Container = std::conditional_t<is_const, const Self, Self>;
         using cell_type = std::conditional_t<is_const, const Cell, Cell>;
@@ -1283,13 +1283,13 @@ public:
         bool is_initialized = false;
     };
 
-    class iterator : public iterator_base<iterator, false> /// NOLINT
+    class iterator : public iterator_base<iterator, false>
     {
     public:
         using iterator_base<iterator, false>::iterator_base;
     };
 
-    class const_iterator : public iterator_base<const_iterator, true> /// NOLINT
+    class const_iterator : public iterator_base<const_iterator, true>
     {
     public:
         using iterator_base<const_iterator, true>::iterator_base;

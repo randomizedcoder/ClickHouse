@@ -632,7 +632,7 @@ void tryLogException(std::exception_ptr e, const char * log_name, const std::str
 {
     try
     {
-        std::rethrow_exception(std::move(e)); // NOLINT
+        std::rethrow_exception(std::move(e));
     }
     catch (...)
     {
@@ -644,7 +644,7 @@ void tryLogException(std::exception_ptr e, LoggerPtr logger, const std::string &
 {
     try
     {
-        std::rethrow_exception(std::move(e)); // NOLINT
+        std::rethrow_exception(std::move(e));
     }
     catch (...)
     {
@@ -707,7 +707,7 @@ std::string getExceptionMessage(std::exception_ptr e, bool with_stacktrace, bool
 {
     try
     {
-        std::rethrow_exception(std::move(e)); // NOLINT
+        std::rethrow_exception(std::move(e));
     }
     catch (...)
     {

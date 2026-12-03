@@ -78,9 +78,9 @@ struct Stat
     int32_t version{0};
     int32_t cversion{0};
     int32_t aversion{0};
-    int64_t ephemeralOwner{0}; /// NOLINT
-    int32_t dataLength{0}; /// NOLINT
-    int32_t numChildren{0}; /// NOLINT
+    int64_t ephemeralOwner{0};
+    int32_t dataLength{0};
+    int32_t numChildren{0};
     int64_t pzxid{0};
 
     bool operator==(const Stat &) const = default;

@@ -323,7 +323,7 @@ public:
             return *this;
         }
 
-        Iterator operator++(int) // NOLINT
+        Iterator operator++(int)
         {
             Iterator copy(*this);
             iterateToNext();
@@ -336,7 +336,7 @@ public:
             return *this;
         }
 
-        Iterator operator--(int) // NOLINT
+        Iterator operator--(int)
         {
             Iterator copy(*this);
             iterateToPrevious();

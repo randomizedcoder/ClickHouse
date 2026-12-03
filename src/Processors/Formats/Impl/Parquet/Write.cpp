@@ -587,7 +587,7 @@ struct ConverterNumeric
         {
             buf.resize(count);
             for (size_t i = 0; i < count; ++i)
-                buf[i] = static_cast<To>(column.getData()[offset + i]); // NOLINT
+                buf[i] = static_cast<To>(column.getData()[offset + i]);
             return buf.data();
         }
     }

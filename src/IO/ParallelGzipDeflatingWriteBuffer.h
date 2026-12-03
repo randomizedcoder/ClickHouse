@@ -39,7 +39,7 @@ public:
         bool compress_empty_ = true,
         std::string filename_ = "")
         /// Staging starts at one block and doubles after every full pass, up to about `num_threads` blocks.
-        /// NOLINT: std::move on a forwarding reference is intentional.
+        /// `std::move` on a forwarding reference is intentional.
         : WriteBufferWithOwnMemoryDecorator(
               std::move(out_), /// NOLINT(bugprone-move-forwarding-reference)
               BLOCK_SIZE)

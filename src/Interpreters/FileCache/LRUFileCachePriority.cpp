@@ -130,7 +130,7 @@ IFileCachePriority::IteratorPtr LRUFileCachePriority::add( /// NOLINT
         state_lock));
 }
 
-IFileCachePriority::IteratorPtr LRUFileCachePriority::addForRestore( /// NOLINT
+IFileCachePriority::IteratorPtr LRUFileCachePriority::addForRestore(
     KeyMetadataPtr key_metadata,
     size_t offset,
     size_t size,
