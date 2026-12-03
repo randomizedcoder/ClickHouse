@@ -21,6 +21,10 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 | #4 Stop the ForkProcessor loop after the chunk is moved (https://github.com/randomizedcoder/ClickHouse/pull/4) | randomizedcoder/ClickHouse | fork-processor-move-last | Open (fork) | Review on the fork, then decide on upstream |
 | [#136086](https://github.com/ClickHouse/ClickHouse/pull/136086) Fix use-after-move in `ParallelParsingInputFormat` (was fork [#5](https://github.com/randomizedcoder/ClickHouse/pull/5), closed 2026-12-01) | ClickHouse/ClickHouse | parallel-parsing-use-after-move | Open (upstream), waiting for the `can be tested` label and CI | Head `83a78e1b890` since 2026-12-01: SQL test `05979_parallel_parsing_defaults_several_chunks` added after reviewer feedback (4 cases; went through fork #7, now closed), description updated, reply posted. Check the CI run on the new head (tidy and style first), then wait for a maintainer review |
 | #6 Keep the block reference when a non-const FieldRef is copied (https://github.com/randomizedcoder/ClickHouse/pull/6) | randomizedcoder/ClickHouse | fieldref-copy-keeps-block | Open (fork) | Functional tests done 2026-11-30, no regression seen. Review on the fork, then decide on upstream |
+| `schedule-from-thread-pool-lvalue`: `scheduleFromThreadPoolUnsafe` owns its task | randomizedcoder/ClickHouse | `schedule-from-thread-pool-lvalue` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
+| `detached-blob-read-growing`: do not allocate the BLOB size from the other server in advance | randomizedcoder/ClickHouse | `detached-blob-read-growing` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
+| `aggregate-description-size-limits`: check the counts in a serialized `AggregateDescription` | randomizedcoder/ClickHouse | `aggregate-description-size-limits` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
+| `remove-stale-nolint`: remove 37 stale bare markers, name 9 | randomizedcoder/ClickHouse | `remove-stale-nolint` | Pushed 2026-12-03, no PR yet | Draft PR after the body is approved |
 
 ## Upstream PR #135879
 
@@ -188,13 +192,61 @@ Every item of `tmp/nolint-audit-analysis.md` was checked against the PRs and the
 
 Result: the analysis has **no new defect** that lacks a PR. One new piece of work comes out of it: the PR that deletes the 47 stale bare markers. It should come after or together with the marker renames from #2 (commit `bd69401365a`), because 3 files overlap.
 
+## Four test-first branches (2026-12-03)
+
+All four are in the fork only. Draft PR numbers: to be added after the PR bodies are approved.
+Method for the first three: the first commit has only a table-driven test, and it fails on `master`; the fix commits make it pass. Both runs were done locally (`unit_tests_dbms`, logs in `build/test_*_before.log` and `build/test_*_after.log`).
+
+### `schedule-from-thread-pool-lvalue`
+
+- Problem: `scheduleFromThreadPoolUnsafe` did not own its task. A const lvalue task was kept by reference, so the pool thread ran the object of the caller. A non-const lvalue task did not compile. `std::move` on a forwarding reference was hidden by a bare `NOLINT`.
+- Test: `src/Common/tests/gtest_schedule_from_thread_pool_unsafe.cpp`. One pool thread is kept busy, so the test can count copies before the task runs. It also records which object ran.
+- Before: 2 failures in the const lvalue row (0 copies before the run; the task ran on the object of the caller). After: passes, 4 rows (rvalue, const lvalue, lvalue, const rvalue).
+- Commits: `b65fc91a383` (test), `8c28ed82652` and `7e5d9a83e94` (fix, cherry-picked from fork #2), `e5b18fd89b3` (two more rows).
+- This is step 3 of the split of fork #2. The same two fix commits are still in fork #2.
+- Note: my first version of the test did not end, because a pool made with only `max_threads = 1` has a queue of 1. The test now uses a queue without a limit.
+
+### `detached-blob-read-growing`
+
+- Problem: `SerializationDetached::deserializeBinaryBulk` allocated the size sent by the other server before it read the data.
+- Test: `src/DataTypes/Serializations/tests/gtest_serialization_detached_blob_size.cpp`, 6 rows.
+- Before: 3 failures. Sizes 2^62 + 1 and 2^64 - 1 gave `LOGICAL_ERROR` (code 49); size 1 TiB with 3 bytes of data allocated 1 TiB. After: passes; all three give `CANNOT_READ_ALL_DATA` and the allocation stays under 4096 bytes.
+- Commits: `2268058c4fb` (test), `dd2ece2b6aa` (fix).
+- Open point: the changelog category. The body says "Bug Fix"; it could also be "Improvement".
+
+### `aggregate-description-size-limits`
+
+- Problem: six counts in a serialized `AggregateDescription` were used for `resize` and `reserve` without a check. Hardening only (needs `process_query_plan_packet`, off by default).
+- Test: `src/Interpreters/tests/gtest_aggregate_description_deserialize.cpp`, 20 rows plus a round trip.
+- Before: 12 failures. 6 rows with 2^62 gave `std::length_error`; 6 rows with limit + 1 were accepted and failed later at the end of the stream. After: passes; all 12 give `TOO_LARGE_ARRAY_SIZE`.
+- Commits: `e8285554adb` (test), `f152b646886` (fix).
+- Follow-up, not done: the same pattern in `AggregatingStep.cpp:1605-1619` and `WindowStep.cpp:303-335`.
+
+### `remove-stale-nolint`
+
+- Scope: 46 of the 47 bare markers from `tmp/stale-bare-both.txt` (`HashTable.h:1203` is left for fork #2).
+- Result: 37 removed, 9 kept with the name of the check. The first list was wrong for 7 lines: they hide a real finding (`Server.cpp:1436` `concurrency-mt-unsafe`, `DateLUTImpl.h:1638` `modernize-use-nodiscard`, `IObjectStorage.h:593` `google-default-arguments`, `TCPHandler.cpp` 4 lines `misc-throw-by-value-catch-by-reference`). The other 2 are the planned `bugprone-parent-virtual-call` lines in `Server.cpp` and `Keeper.cpp`.
+- Check: clang-tidy with the repo `.clang-tidy` on 21 source files; no finding on a changed line.
+- Commits: `c9d07c1801b` (names), `2bd17450bbe` (removals).
+- Open point: in 4 files the local clang-tidy reports one compile error in a `boost` header (`__cxa_get_globals`). The files are still analysed, but CI is the final proof.
+
+### Bug in the audit driver (branch `nix-nolint-audit`)
+
+- `nix/analysis/drivers/tu-driver.py` takes the include paths of the **first** file and adds them to every file as `-isystem`. This changes the include order: for some files the `config.h` of `snappy` wins, the file does not compile, and findings in headers are lost.
+- Effect: "stale" results from that driver are not safe. This is why 7 markers were wrongly listed as stale.
+- Workaround used here: `tmp/stale-tidy/retry/run_tidy.py` (adds only the system paths of the compiler wrapper).
+- Not fixed yet in `nix-nolint-audit`. The other audit numbers from that driver should be checked again after a fix.
+
 ## Open items
 
 - [x] Upstream #135879: merged 2026-12-01
 - [ ] Upstream #136086: head `83a78e1b890` with the SQL test (2026-12-01). Needs the `can be tested` label from a maintainer; then check CI (tidy and style first) and watch for the review
 - [ ] Choose the next PR for upstream. Candidates: fork #6, fork #3, the marker renames from #2, the 47 stale markers, fork #4
 - [ ] Split fork #2 into small branches (plan above)
-- [ ] New branch: delete the 47 stale bare markers (`tmp/stale-bare-both.txt`), check with clang-tidy locally
+- [x] Branch `remove-stale-nolint`: 37 stale markers removed, 9 named (2026-12-03)
+- [ ] Create the four draft PRs in the fork after the bodies are approved (`tmp/pr-body-*.md`)
+- [ ] Fix the include order bug in `tu-driver.py` on `nix-nolint-audit`, then run the audit numbers again
+- [ ] Same unchecked counts in `AggregatingStep.cpp:1605-1619` and `WindowStep.cpp:303-335`
 - [ ] Delete the branch `fix-size-suffix-overflow` (merged upstream); the main checkout is on it now
 - [ ] Optional: fix the liburing probe in the nix dev shell
 - [ ] Local: undo the `contrib/liburing-cmake/CMakeLists.txt` change when `build/` is no longer needed
@@ -202,7 +254,7 @@ Result: the analysis has **no new defect** that lacks a PR. One new piece of wor
 Leads from the analysis (not confirmed bugs):
 
 - [ ] Longer fuzz runs (1 hour or more) for `select_parser`, `native_reader` and `format`; the 60 s smoke run found 0 crashes
-- [ ] `SerializationDetached::deserializeBinaryBulk`: `blob.resize(bytes)` has no size limit
-- [ ] `AggregateDescription.cpp`: 6 `resize`/`reserve` calls sized from bytes sent by other servers
+- [x] `SerializationDetached::deserializeBinaryBulk`: confirmed, fixed in branch `detached-blob-read-growing`
+- [x] `AggregateDescription.cpp`: hardening done in branch `aggregate-description-size-limits`
 - [ ] Triage the 99 `bugprone-exception-escape` hits, destructors first
 - [x] `MaterializedPostgreSQLConsumer::getLSNValue`: `sscanf` result not checked, so a bad LSN silently becomes 0 (found under a bare NOLINT)
