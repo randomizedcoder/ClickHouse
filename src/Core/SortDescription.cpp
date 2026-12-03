@@ -14,6 +14,7 @@
 #include <Common/logger_useful.h>
 #include <Common/IntervalKind.h>
 #include <Core/Field.h>
+#include <Core/Defines.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -39,6 +40,7 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 void dumpSortDescription(const SortDescription & description, ExplainFormatSettings & settings)
@@ -554,6 +556,11 @@ void deserializeSortDescription(
 {
     size_t size = 0;
     readVarUInt(size, in);
+    /// The count comes from the network, so check it before memory is allocated for it.
+    if (size > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+            "Suspiciously many columns ({}) in a serialized sort description (maximum: {})",
+            size, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
     sort_description.resize(size);
     for (auto & desc : sort_description)
     {
