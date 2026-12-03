@@ -6223,7 +6223,7 @@ bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
         if (const auto * to_enum8 = typeid_cast<const DataTypeEnum8 *>(to))
             return to_enum8->contains(*from_enum8);
         if (typeid_cast<const DataTypeInt8 *>(to))
-            return true;    // NOLINT
+            return true;
         return false;
     }
 
@@ -6232,7 +6232,7 @@ bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
         if (const auto * to_enum16 = typeid_cast<const DataTypeEnum16 *>(to))
             return to_enum16->contains(*from_enum16);
         if (typeid_cast<const DataTypeInt16 *>(to))
-            return true;    // NOLINT
+            return true;
         return false;
     }
 
@@ -9005,7 +9005,7 @@ void MergeTreeData::forcefullyMovePartToDetachedAndRemoveFromMemory(const MergeT
     /// What if part_to_detach is a reference to *it_part? Make a new owner just in case.
     /// Important to own part pointer here (not const reference), because it will be removed from data_parts_indexes
     /// few lines below.
-    DataPartPtr part = *it_part; // NOLINT
+    DataPartPtr part = *it_part;
 
     if (part->getState() == DataPartState::Active)
     {

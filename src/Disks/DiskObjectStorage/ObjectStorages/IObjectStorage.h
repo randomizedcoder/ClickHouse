@@ -590,7 +590,7 @@ public:
 
 #if USE_AZURE_BLOB_STORAGE || USE_AWS_S3
     /// Assign tag on objects
-    virtual void tagObjects( /// NOLINT
+    virtual void tagObjects( /// NOLINT(google-default-arguments)
         const StoredObjects &,
         const std::string &,
         const std::string &,

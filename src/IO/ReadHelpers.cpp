@@ -1597,8 +1597,8 @@ ReturnType readDateTextFallback(LocalDate & date, ReadBuffer & buf, const char *
 
     if (!append_digit(year)
         || !append_digit(year) // NOLINT
-        || !append_digit(year) // NOLINT
-        || !append_digit(year)) // NOLINT
+        || !append_digit(year)
+        || !append_digit(year))
         return error();
 
     if (buf.eof())
@@ -1610,7 +1610,7 @@ ReturnType readDateTextFallback(LocalDate & date, ReadBuffer & buf, const char *
         if (!append_digit(month)
             || !append_digit(month) // NOLINT
             || !append_digit(day)
-            || !append_digit(day)) // NOLINT
+            || !append_digit(day))
             return error();
     }
     else

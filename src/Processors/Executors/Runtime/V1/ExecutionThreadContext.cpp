@@ -184,7 +184,7 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
         if (!checkCanAddAdditionalInfoToException(exception))
             throw;
 
-        Exception annotated = exception; /// NOLINT
+        Exception annotated = exception;
         annotated.addMessage("While executing " + processor.getName());
         throw annotated; /// NOLINT
     }

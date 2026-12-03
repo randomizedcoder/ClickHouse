@@ -71,7 +71,7 @@ namespace PODArrayDetails
 
 void protectMemoryRegion(void * addr, size_t len, int prot);
 
-[[noreturn]] void throw_alloc_error(); /// NOLINT
+[[noreturn]] void throw_alloc_error();
 
 /// The amount of memory occupied by the num_elements of the elements.
 inline size_t byte_size(size_t num_elements, size_t element_size)
@@ -120,7 +120,7 @@ protected:
     char * c_end            = null;
     char * c_end_of_storage = null;    /// Does not include pad_right.
 
-    void alloc_for_num_elements(size_t num_elements) /// NOLINT
+    void alloc_for_num_elements(size_t num_elements)
     {
         alloc(PODArrayDetails::minimum_memory_for_elements(num_elements, ELEMENT_SIZE, pad_left, pad_right));
     }
@@ -242,7 +242,7 @@ public:
     }
 
     template <typename ... TAllocatorParams>
-    void reserve_exact(size_t n, TAllocatorParams &&... allocator_params) /// NOLINT
+    void reserve_exact(size_t n, TAllocatorParams &&... allocator_params)
     {
         if (n > capacity())
             realloc(PODArrayDetails::minimum_memory_for_elements(n, ELEMENT_SIZE, pad_left, pad_right), std::forward<TAllocatorParams>(allocator_params)...);
@@ -256,7 +256,7 @@ public:
     }
 
     template <typename ... TAllocatorParams>
-    void resize_exact(size_t n, TAllocatorParams &&... allocator_params) /// NOLINT
+    void resize_exact(size_t n, TAllocatorParams &&... allocator_params)
     {
         reserve_exact(n, std::forward<TAllocatorParams>(allocator_params)...);
         resize_assume_reserved(n);
@@ -268,7 +268,7 @@ public:
         realloc(PODArrayDetails::minimum_memory_for_elements(size(), ELEMENT_SIZE, pad_left, pad_right), std::forward<TAllocatorParams>(allocator_params)...);
     }
 
-    void resize_assume_reserved(const size_t n) /// NOLINT
+    void resize_assume_reserved(const size_t n)
     {
         c_end = c_start + PODArrayDetails::byte_size(n, ELEMENT_SIZE);
     }
@@ -279,7 +279,7 @@ public:
     }
 
     template <typename ... TAllocatorParams>
-    void push_back_raw(const void * ptr, TAllocatorParams &&... allocator_params) /// NOLINT
+    void push_back_raw(const void * ptr, TAllocatorParams &&... allocator_params)
     {
         size_t required_capacity = size() + ELEMENT_SIZE;
         if (unlikely(required_capacity > capacity()))
@@ -330,8 +330,8 @@ class PODArray : public PODArrayBase<sizeof(T), initial_bytes, TAllocator, pad_r
 protected:
     using Base = PODArrayBase<sizeof(T), initial_bytes, TAllocator, pad_right_, pad_left_>;
 
-    T * t_start()                      { return reinterpret_cast<T *>(this->c_start); } /// NOLINT
-    T * t_end()                        { return reinterpret_cast<T *>(this->c_end); } /// NOLINT
+    T * t_start()                      { return reinterpret_cast<T *>(this->c_start); }
+    T * t_end()                        { return reinterpret_cast<T *>(this->c_end); }
 
     const T * t_start() const          { return reinterpret_cast<const T *>(this->c_start); } /// NOLINT
     const T * t_end() const            { return reinterpret_cast<const T *>(this->c_end); } /// NOLINT
@@ -417,7 +417,7 @@ public:
     [[nodiscard]] const_iterator cend() const   { return t_end(); }
 
     /// Same as resize, but zeroes new elements.
-    void resize_fill(size_t n) /// NOLINT
+    void resize_fill(size_t n)
     {
         size_t old_size = this->size();
         if (n > old_size)
@@ -428,7 +428,7 @@ public:
         this->c_end = this->c_start + PODArrayDetails::byte_size(n, sizeof(T));
     }
 
-    void resize_fill(size_t n, const T & value) /// NOLINT
+    void resize_fill(size_t n, const T & value)
     {
         size_t old_size = this->size();
         if (n > old_size)
@@ -440,7 +440,7 @@ public:
     }
 
     template <typename U, typename ... TAllocatorParams>
-    void push_back(U && x, TAllocatorParams &&... allocator_params) /// NOLINT
+    void push_back(U && x, TAllocatorParams &&... allocator_params)
     {
         if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
             this->reserveForNextSize(std::forward<TAllocatorParams>(allocator_params)...);
@@ -452,7 +452,7 @@ public:
       *  and it couldn't be used if Allocator requires custom parameters.
       */
     template <typename... Args>
-    void emplace_back(Args &&... args) /// NOLINT
+    void emplace_back(Args &&... args)
     {
         if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
             this->reserveForNextSize();
@@ -461,7 +461,7 @@ public:
         this->c_end += sizeof(T);
     }
 
-    void pop_back() /// NOLINT
+    void pop_back()
     {
         this->c_end -= sizeof(T);
     }
@@ -566,7 +566,7 @@ public:
     }
 
     template <typename It1, typename It2>
-    void insert_assume_reserved(It1 from_begin, It2 from_end) /// NOLINT
+    void insert_assume_reserved(It1 from_begin, It2 from_end)
     {
         static_assert(memcpy_can_be_used_for_assignment<std::decay_t<T>, std::decay_t<decltype(*from_begin)>>);
         this->assertNotIntersects(from_begin, from_end);

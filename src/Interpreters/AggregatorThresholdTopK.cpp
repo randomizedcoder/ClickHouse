@@ -96,7 +96,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::tryMergeAndConvertOneBuck
     auto & merged_data = *variants[0];
     auto method = merged_data.type;
 
-    if (false) {} // NOLINT
+    if (false) {}
 #define M(NAME) \
     else if (method == AggregatedDataVariants::Type::NAME) \
         return mergeAndConvertOneBucketToChunkThresholdTopKImpl<decltype(merged_data.NAME)::element_type>( \

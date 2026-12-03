@@ -1635,7 +1635,7 @@ public:
         return toStableRelativeHourNum(getValues(v).date);
     }
 
-    NO_SANITIZE_UNDEFINED Time toRelativeMinuteNum(Time t) const /// NOLINT
+    NO_SANITIZE_UNDEFINED Time toRelativeMinuteNum(Time t) const /// NOLINT(modernize-use-nodiscard)
     {
         /// Sum in UInt64 to avoid signed overflow UB on extreme t; non-negative for any representable time, so the result is unchanged.
         return static_cast<Time>(static_cast<UInt64>(t) + DATE_LUT_ADD) / 60 - (DATE_LUT_ADD / 60);

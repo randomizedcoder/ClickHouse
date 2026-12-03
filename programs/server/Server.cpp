@@ -947,7 +947,7 @@ int Server::run()
         std::cout << VERSION_NAME << " server version " << VERSION_STRING << VERSION_OFFICIAL << "." << std::endl;
         return 0;
     }
-    return Application::run(); // NOLINT
+    return Application::run(); // NOLINT(bugprone-parent-virtual-call)
 }
 
 void Server::initialize(Poco::Util::Application & self)
@@ -1433,7 +1433,7 @@ try
             if (std::filesystem::exists(config_dir / libhdfs3_conf))
                 libhdfs3_conf = std::filesystem::absolute(config_dir / libhdfs3_conf);
         }
-        setenv("LIBHDFS3_CONF", libhdfs3_conf.c_str(), true /* overwrite */); // NOLINT
+        setenv("LIBHDFS3_CONF", libhdfs3_conf.c_str(), true /* overwrite */); // NOLINT(concurrency-mt-unsafe)
     }
 #endif
 

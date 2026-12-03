@@ -180,7 +180,7 @@ int Keeper::run()
         return 0;
     }
 
-    return Application::run(); // NOLINT
+    return Application::run(); // NOLINT(bugprone-parent-virtual-call)
 }
 
 void Keeper::initialize(Poco::Util::Application & self)
