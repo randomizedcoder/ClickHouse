@@ -3,6 +3,9 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Defines.h>
+#include <Core/Field.h>
+#include <Core/Names.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBufferFromString.h>
@@ -179,11 +182,26 @@ TEST(AggregateDescription, DeserializeReadsWhatSerializeWrites)
     {
         std::string_view description;
         Layout layout;
+        String column_name;
+        String function_name;
+        Names argument_names;
+        DataTypes argument_types;
+        Array parameters;
+        /// The layout without arguments does not write the argument names.
+        Names expected_argument_names;
     };
 
+    const DataTypes no_types;
+    const DataTypes one_uint64 = {std::make_shared<DataTypeUInt64>()};
+    const Array half = {Field(0.5)};
+
     const std::vector<RoundTripCase> cases = {
-        {"with arguments", Layout::WithArguments},
-        {"no arguments layout", Layout::WithoutArguments},
+        /// boundary: no argument and no parameter
+        {"count", Layout::WithArguments, "count()", "count", {}, no_types, {}, {}},
+        {"no arguments layout: count", Layout::WithoutArguments, "count()", "count", {}, no_types, {}, {}},
+        /// positive: one argument and one parameter
+        {"quantile", Layout::WithArguments, "quantile(0.5)(x)", "quantile", {"x"}, one_uint64, half, {"x"}},
+        {"no arguments layout: quantile", Layout::WithoutArguments, "quantile(0.5)(x)", "quantile", {"x"}, one_uint64, half, {}},
     };
 
     for (const auto & c : cases)
@@ -192,8 +210,11 @@ TEST(AggregateDescription, DeserializeReadsWhatSerializeWrites)
 
         AggregateFunctionProperties properties;
         AggregateDescriptions written(1);
-        written[0].column_name = "count()";
-        written[0].function = AggregateFunctionFactory::instance().get("count", NullsAction::EMPTY, {}, {}, properties);
+        written[0].column_name = c.column_name;
+        written[0].argument_names = c.argument_names;
+        written[0].parameters = c.parameters;
+        written[0].function
+            = AggregateFunctionFactory::instance().get(c.function_name, NullsAction::EMPTY, c.argument_types, c.parameters, properties);
 
         String data;
         {
@@ -207,9 +228,14 @@ TEST(AggregateDescription, DeserializeReadsWhatSerializeWrites)
         AggregateDescriptions read;
         ASSERT_EQ(deserialize(c.layout, data, read), OK);
         ASSERT_EQ(read.size(), 1);
-        EXPECT_EQ(read[0].column_name, "count()");
-        EXPECT_EQ(read[0].function->getName(), "count");
-        EXPECT_TRUE(read[0].argument_names.empty());
-        EXPECT_TRUE(read[0].parameters.empty());
+        EXPECT_EQ(read[0].column_name, c.column_name);
+        EXPECT_EQ(read[0].function->getName(), c.function_name);
+        EXPECT_EQ(read[0].argument_names, c.expected_argument_names);
+        EXPECT_EQ(read[0].parameters, c.parameters);
+
+        const auto & read_types = read[0].function->getArgumentTypes();
+        ASSERT_EQ(read_types.size(), c.argument_types.size());
+        for (size_t i = 0; i < read_types.size(); ++i)
+            EXPECT_EQ(read_types[i]->getName(), c.argument_types[i]->getName());
     }
 }
