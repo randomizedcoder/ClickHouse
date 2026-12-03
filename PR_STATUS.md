@@ -250,6 +250,20 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 - Local test run after the changes: `unit_tests_dbms`, all three filters pass (`build/test_*_review.log`).
 - PR descriptions: updated drafts in `tmp/pr-body-*.md`, not applied yet (need approval).
 
+### Second round after the review (2026-12-03)
+
+- Descriptions of #9, #10 and #11 updated on 2026-12-03 (approved).
+- **#9 performance test:** commit `744ca5ae385`, `tests/performance/detached_blob_marshalling.xml`, pushed.
+  - The reviewer's draft did not run: `remote(concat(...))` is not allowed, the host must be a string literal. The test uses `remote('127.0.0.{{1,2}}', ...)` like the other tests.
+  - Coverage check with the query profiler: with `enable_parallel_blocks_marshalling = 1` the initiator has samples in `SerializationDetached::deserializeBinaryBulk`; with 0 it has none.
+  - `perf.py`, `master` against the fix, 40 runs, payload 2 KiB: 0.544 s and 0.561 s (+3.1 %), inside the noise. Payload 128 bytes, 25 runs: -5.6 % and -2.7 %; the two control queries without marshalling moved -6.8 % and +9.8 %, so this is noise.
+  - CPU time inside the function (profiler, 30 queries on each server): about 54 ms for each query before and after.
+  - Result: no measurable cost. Logs: `build/test_perf_detached_blob*.log`. Binaries: `tmp/perf/{base,fix}/clickhouse` (5.5 GB each, can be deleted).
+- **#10 follow-up:** branch `query-plan-step-size-limits` (worktree `tmp/step-wt`), pushed, no PR yet (description in `tmp/pr-body-step-size-limits.md`, needs approval).
+  - Checks for 7 counts: keys, grouping sets and used keys in `AggregatingStep::deserialize`; window functions, argument names and parameters in `WindowStep.cpp`; columns in `deserializeSortDescription` (found during this work).
+  - Test: `src/Processors/QueryPlan/tests/gtest_query_plan_step_deserialize_counts.cpp`, 26 rows. Before: 16 failures (all limit + 1 and 2^62 rows). After: passes.
+  - Commits: `8aaab9498d9` (test), `4ef41dcb6d8` (fix).
+
 ### Bug in the audit driver (branch `nix-nolint-audit`)
 
 - `nix/analysis/drivers/tu-driver.py` takes the include paths of the **first** file and adds them to every file as `-isystem`. This changes the include order: for some files the `config.h` of `snappy` wins, the file does not compile, and findings in headers are lost.
@@ -267,9 +281,11 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 - [x] Branch `remove-stale-nolint`: 37 stale markers removed, 9 named (2026-12-03)
 - [x] Four draft PRs in the fork: #8, #9, #10, #11 (2026-12-03)
 - [ ] Fix the include order bug in `tu-driver.py` on `nix-nolint-audit`, then run the audit numbers again
-- [ ] Same unchecked counts in `AggregatingStep.cpp:1605-1619` and `WindowStep.cpp:303-335`: fix branch or issue, then a `Related:` link in #10
-- [ ] #9: run the performance test draft (`tmp/pr9-detached-blob-performance.xml`) against base and fix
-- [ ] #8–#11: apply the updated PR descriptions after approval
+- [x] Same unchecked counts in `AggregatingStep.cpp` and `WindowStep.cpp`: fixed in branch `query-plan-step-size-limits`
+- [x] #9: performance test added and measured (2026-12-03)
+- [x] #8–#11: updated PR descriptions applied (2026-12-03)
+- [ ] #9: add the performance result to the description (needs approval)
+- [ ] Draft PR for `query-plan-step-size-limits`, then a `Related:` line in #10 (needs approval)
 - [ ] Delete the branch `fix-size-suffix-overflow` (merged upstream); the main checkout is on it now
 - [ ] Optional: fix the liburing probe in the nix dev shell
 - [ ] Local: undo the `contrib/liburing-cmake/CMakeLists.txt` change when `build/` is no longer needed
