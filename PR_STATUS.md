@@ -1,6 +1,6 @@
 # ClickHouse PR tracking
 
-Last update: 2026-12-03
+Last update: 2026-12-04
 
 This file is the source of truth for the PR work. Update it in a new commit on branch `pr-status` when something changes. The branch is for the fork only; it is not for upstream.
 
@@ -9,8 +9,10 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 - **Merged upstream:** #135879 (size suffix overflow), approved and merged by a maintainer on 2026-12-01, merge commit `c8f872209f2`.
 - **Open upstream:** #136086 (use-after-move in `ParallelParsingInputFormat`). Labels `comp-formats` and `external` only, so the full CI has not run (a maintainer must add `can be tested`). No review yet.
 - **Open upstream:** #137174 (`scheduleFromThreadPoolUnsafe` owns its task; same branch as fork #8). Opened 2026-12-03, ready for review. We pause here and wait for the reaction before the next upstream PR.
-- **Open on the fork:** #2 (to be split, see the plan), #3, #4 and #6; drafts #8, #9, #10 and #11.
-- **Closed on the fork:** #1, #5 and #7 (all moved upstream).
+- **Open upstream:** #137349 (`SerializationDetached` reads the BLOB as it arrives; same branch as fork #9). Opened 2026-12-04, ready for review. Chosen as the next one because it has the most user impact of the remaining PRs: `enable_parallel_blocks_marshalling` is on by default since 25.6, so the initiator of every distributed query runs this code.
+- **Open on the fork:** #2 (to be split, see the plan), #3, #4 and #6; drafts #9, #10, #11 and #12.
+- **Closed on the fork:** #1, #5, #7 and #8 (all moved upstream). Fork #8 was closed on 2026-12-03 with a comment that names the upstream PR in backticks, so no link is made.
+- **Rule since 2026-12-03:** no links between the fork and upstream. Fork commit messages, PR bodies and comments never contain `#<number>` or a URL of an upstream PR; upstream text never mentions the fork. The `Related:` lines between fork PRs were removed.
 
 | Item | Repo | Branch | Status | Next action |
 | --- | --- | --- | --- | --- |
@@ -23,8 +25,8 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 | [#136086](https://github.com/ClickHouse/ClickHouse/pull/136086) Fix use-after-move in `ParallelParsingInputFormat` (was fork [#5](https://github.com/randomizedcoder/ClickHouse/pull/5), closed 2026-12-01) | ClickHouse/ClickHouse | parallel-parsing-use-after-move | Open (upstream), waiting for the `can be tested` label and CI | Head `83a78e1b890` since 2026-12-01: SQL test `05979_parallel_parsing_defaults_several_chunks` added after reviewer feedback (4 cases; went through fork #7, now closed), description updated, reply posted. Check the CI run on the new head (tidy and style first), then wait for a maintainer review |
 | [#137174](https://github.com/ClickHouse/ClickHouse/pull/137174) Let `scheduleFromThreadPoolUnsafe` own its task (also fork [#8](https://github.com/randomizedcoder/ClickHouse/pull/8)) | ClickHouse/ClickHouse | schedule-from-thread-pool-lvalue | Open (upstream) since 2026-12-03, ready for review | Head `7b8f92a29d6`. Merges cleanly into upstream `master`. Wait for the labels, CI and the first reaction |
 | #6 Keep the block reference when a non-const FieldRef is copied (https://github.com/randomizedcoder/ClickHouse/pull/6) | randomizedcoder/ClickHouse | fieldref-copy-keeps-block | Open (fork) | Functional tests done 2026-11-30, no regression seen. Review on the fork, then decide on upstream |
-| [#8](https://github.com/randomizedcoder/ClickHouse/pull/8) `scheduleFromThreadPoolUnsafe` owns its task | randomizedcoder/ClickHouse | `schedule-from-thread-pool-lvalue` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
-| [#9](https://github.com/randomizedcoder/ClickHouse/pull/9) do not allocate the BLOB size from the other server in advance | randomizedcoder/ClickHouse | `detached-blob-read-growing` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
+| [#8](https://github.com/randomizedcoder/ClickHouse/pull/8) `scheduleFromThreadPoolUnsafe` owns its task | randomizedcoder/ClickHouse | `schedule-from-thread-pool-lvalue` | Closed 2026-12-03 (moved upstream) | None |
+| [#137349](https://github.com/ClickHouse/ClickHouse/pull/137349) Do not allocate the BLOB size from the other server in advance in `SerializationDetached` (also fork [#9](https://github.com/randomizedcoder/ClickHouse/pull/9), still a draft) | ClickHouse/ClickHouse | `detached-blob-read-growing` | Open (upstream) since 2026-12-04, ready for review | Head `744ca5ae385`. Merges cleanly into upstream `master` `0e384379de6`. Description: "Who is affected" paragraph added and the changelog entry rewritten without a code fence on 2026-12-04. Wait for the labels, CI and the first reaction |
 | [#10](https://github.com/randomizedcoder/ClickHouse/pull/10) check the counts in a serialized `AggregateDescription` | randomizedcoder/ClickHouse | `aggregate-description-size-limits` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
 | [#11](https://github.com/randomizedcoder/ClickHouse/pull/11) remove 37 stale bare markers, name 9 | randomizedcoder/ClickHouse | `remove-stale-nolint` | Draft PR (fork), 2026-12-03 | Review on the fork, then decide on upstream |
 
@@ -261,7 +263,7 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
   - `perf.py`, `master` against the fix, 40 runs, payload 2 KiB: 0.544 s and 0.561 s (+3.1 %), inside the noise. Payload 128 bytes, 25 runs: -5.6 % and -2.7 %; the two control queries without marshalling moved -6.8 % and +9.8 %, so this is noise.
   - CPU time inside the function (profiler, 30 queries on each server): about 54 ms for each query before and after.
   - Result: no measurable cost. Logs: `build/test_perf_detached_blob*.log`. Binaries: `tmp/perf/{base,fix}/clickhouse` (5.5 GB each, can be deleted).
-- **#10 follow-up:** branch `query-plan-step-size-limits` (worktree `tmp/step-wt`), draft PR #12 in the fork (2026-12-03), linked from #10 with a `Related:` line.
+- **#10 follow-up:** branch `query-plan-step-size-limits` (worktree `tmp/step-wt`), draft PR #12 in the fork (2026-12-03). The `Related:` line in #10 was removed on 2026-12-03.
   - Checks for 7 counts: keys, grouping sets and used keys in `AggregatingStep::deserialize`; window functions, argument names and parameters in `WindowStep.cpp`; columns in `deserializeSortDescription` (found during this work).
   - Test: `src/Processors/QueryPlan/tests/gtest_query_plan_step_deserialize_counts.cpp`, 26 rows. Before: 16 failures (all limit + 1 and 2^62 rows). After: passes.
   - Commits: `8aaab9498d9` (test), `4ef41dcb6d8` (fix).
@@ -278,8 +280,10 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 
 - [x] Upstream #135879: merged 2026-12-01
 - [ ] Upstream #136086: head `83a78e1b890` with the SQL test (2026-12-01). Needs the `can be tested` label from a maintainer; then check CI (tidy and style first) and watch for the review
-- [ ] Upstream #137174: opened 2026-12-03. Wait for the reaction; no other PR goes upstream before that
-- [ ] Before fork #9 to #12 go upstream: the description needs the line `Changelog category: ...` (upstream CI fails without it)
+- [ ] Upstream #137174: opened 2026-12-03. Wait for the reaction
+- [ ] Upstream #137349 (fork #9): opened 2026-12-04 at the user's request. Wait for the labels, CI and the reaction; no other PR goes upstream before that
+- [ ] Fork #9: still an open draft; close it with a non-linking comment, as was done for #8, if the user asks
+- [ ] Before fork #10 to #12 go upstream: the description needs a changelog category line (upstream CI fails without it)
 - [ ] Choose the next PR for upstream. Candidates: fork #6, fork #3, the marker renames from #2, the 47 stale markers, fork #4
 - [ ] Split fork #2 into small branches (plan above)
 - [x] Branch `remove-stale-nolint`: 37 stale markers removed, 9 named (2026-12-03)
@@ -289,7 +293,7 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 - [x] #9: performance test added and measured (2026-12-03)
 - [x] #8–#11: updated PR descriptions applied (2026-12-03)
 - [x] #9: the performance table is in the description (2026-12-03)
-- [x] Draft PR #12 for `query-plan-step-size-limits`, with `Related:` lines in #10 and #12
+- [x] Draft PR #12 for `query-plan-step-size-limits`; the `Related:` lines in #10 and #12 were removed on 2026-12-03 (no links between PRs)
 - [x] #8, #10, #11, #12: the changelog entry part says "Changelog entry is not required." (2026-12-03)
 - [ ] Delete the branch `fix-size-suffix-overflow` (merged upstream); the main checkout is on it now
 - [ ] Optional: fix the liburing probe in the nix dev shell
