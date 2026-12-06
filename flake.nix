@@ -25,6 +25,13 @@
 #                                  the same audit over every ClickHouse TU
 #                                  (src/, base/, programs/ minus tests);
 #                                  hours to a day
+#   nix build .#analysis-borrir     borrIR, an ownership checker for LLVM IR:
+#                                  leaks, use after free, stack escapes
+#                                  (default scope, not in a tier)
+#   nix build .#analysis-borrir-full
+#                                  the same over every ClickHouse TU
+#   nix build .#analysis-borrir-selftest
+#                                  its fixture table, fails on a mismatch
 #
 # Fuzzing (libFuzzer + ASan + UBSan; ClickHouse's in-tree harnesses plus
 # nix/fuzz/harness/):
@@ -46,6 +53,9 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    # LLVM IR borrow checker (analysis-borrir), pinned by commit. It keeps its
+    # own nixpkgs: that is what its CI tests.
+    borrir.url = "github:fzakaria/borrir/83aa4a7ea86f4e1be4c52a43e42edc0415217c9f";
   };
 
   outputs =
@@ -53,6 +63,7 @@
       self,
       nixpkgs,
       flake-utils,
+      borrir,
     }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (
       system:
@@ -63,6 +74,7 @@
         aggregator = import ./nix {
           inherit pkgs lib;
           root = ./.;
+          borrir = borrir.packages.${system}.borrir;
         };
       in
       {

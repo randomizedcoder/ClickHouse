@@ -1,0 +1,32 @@
+[
+  {"description": "positive: read after delete", "function": "use_after_delete", "expected": ["E0002 return *p;"]},
+  {"description": "positive: double delete", "function": "double_delete", "expected": ["E0002 delete p;"]},
+  {"description": "positive: double delete[]", "function": "double_delete_array", "expected": ["E0002 delete[] p;"]},
+  {"description": "positive: leak of new", "function": "leak_new", "expected": ["E0007 int * p = new int(1);"]},
+  {"description": "positive: leak of new[]", "function": "leak_array", "expected": ["E0007 int * p = new int[8]();"]},
+  {"description": "positive: leak on an early return only", "function": "leak_early_return", "expected": ["E0007 int * p = new int(1);"]},
+  {"description": "positive: reference to a local returned", "function": "return_local", "expected": ["E0005 return x;"]},
+  {"description": "positive: leak of strdup", "function": "leak_strdup", "expected": ["E0007 char * d = strdup(s);"]},
+  {"description": "positive: a pointer deleted on one branch: used, and leaked on the other", "function": "use_after_conditional_delete", "expected": ["E0007 int * p = new int(1);", "E0008 return *p;"]},
+  {"description": "positive: leak in a C file", "function": "c_leak", "expected": ["E0007 int * p = malloc(sizeof(int));"]},
+
+  {"description": "negative: new and delete", "function": "new_delete", "expected": []},
+  {"description": "negative: the caller gets the pointer", "function": "return_owned", "expected": []},
+  {"description": "negative: the pointer is stored in a member", "function": "store_in_member", "expected": []},
+  {"description": "negative: the pointer goes to a call that may keep it", "function": "pass_to_capturing_call", "expected": []},
+  {"description": "negative: RAII owner, with a call that may throw", "function": "raii", "expected": []},
+  {"description": "negative: malloc and free in a C file", "function": "c_safe", "expected": []},
+
+  {"description": "boundary: new (std::nothrow) with a null check (known false positive of borrIR)", "function": "nothrow_new_checked", "expected": ["E0007 int * p = new (std::nothrow) int(1);"]},
+  {"description": "boundary: delete of a null pointer", "function": "delete_null", "expected": []},
+  {"description": "boundary: the same variable owns two objects in turn", "function": "delete_then_new", "expected": []},
+
+  {"description": "corner: placement new on the stack", "function": "placement_new", "expected": []},
+  {"description": "corner: two mutable references are fine in C++", "function": "two_mutable_references", "expected": []},
+  {"description": "corner: a template leak is at the header, once for two instantiations", "function": "leak_in_header", "expected": ["E0007 T * p = new T(value);"]},
+  {"description": "corner: the caller of the leaking template has no finding", "function": "calls_header_leak", "expected": []},
+  {"description": "corner: an inlined leak is at the inlined line", "function": "calls_always_inline", "expected": ["E0007 int * p = new int(value);"]},
+  {"description": "corner: a leak in contrib is dropped", "function": "contrib_leak", "expected": []},
+  {"description": "corner: delete on the normal and on the exception path", "function": "delete_after_invoke", "expected": []},
+  {"description": "corner: a file that the scope excludes is not checked", "function": "excluded_leak", "expected": []}
+]

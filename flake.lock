@@ -1,5 +1,24 @@
 {
   "nodes": {
+    "borrir": {
+      "inputs": {
+        "nixpkgs": "nixpkgs"
+      },
+      "locked": {
+        "lastModified": 1796516978,
+        "narHash": "sha256-7b0/FEGTdqnWEJlsnCJaaWse8MZVkw4bGus1pPS6ng0=",
+        "owner": "fzakaria",
+        "repo": "borrir",
+        "rev": "83aa4a7ea86f4e1be4c52a43e42edc0415217c9f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "fzakaria",
+        "repo": "borrir",
+        "rev": "83aa4a7ea86f4e1be4c52a43e42edc0415217c9f",
+        "type": "github"
+      }
+    },
     "flake-utils": {
       "inputs": {
         "systems": "systems"
@@ -20,6 +39,22 @@
     },
     "nixpkgs": {
       "locked": {
+        "lastModified": 1795234589,
+        "narHash": "sha256-f/VVvxf5RsQgWVhUtefoca5ktVg0DA2bnkMOcmSnozo=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "2786a2a72088ecf32aea5b3ec52099e6a7cff78f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_2": {
+      "locked": {
         "lastModified": 1795911899,
         "narHash": "sha256-OKvZpNQnLc24N/vuklyiHDYmFT4ZQRb5b3Rovh1/Hkg=",
         "owner": "NixOS",
@@ -36,8 +71,9 @@
     },
     "root": {
       "inputs": {
+        "borrir": "borrir",
         "flake-utils": "flake-utils",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs_2"
       }
     },
     "systems": {

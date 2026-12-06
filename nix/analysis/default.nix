@@ -10,6 +10,7 @@
   source,
   clickhouse,
   fuzz,
+  borrir,
 }:
 
 let
@@ -29,6 +30,11 @@ let
   dbTools = import ./tools/compile-db-tools.nix {
     inherit pkgs lib analysisLib compileDb scope compileDbNolint nolintAudit scopeFull;
     repoClangTidy = ../../.clang-tidy;
+  };
+
+  # Not in a tier: see tools/borrir.nix.
+  borrirReports = import ./tools/borrir.nix {
+    inherit pkgs lib analysisLib compileDb scope scopeFull borrir;
   };
 
   # The analyser runs as `clang --analyze`, which ignores NOLINT, so its
@@ -81,7 +87,7 @@ in
 {
   targets =
     lib.mapAttrs' (name: value: lib.nameValuePair "analysis-${name}" value) (tools // composites)
-    // lib.mapAttrs' (name: value: lib.nameValuePair "analysis-${name}" value) nolintReports
+    // lib.mapAttrs' (name: value: lib.nameValuePair "analysis-${name}" value) (nolintReports // borrirReports)
     // {
       analysis-compile-db = compileDb;
       analysis-compile-db-nolint = compileDbNolint;

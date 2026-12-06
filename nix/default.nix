@@ -5,6 +5,7 @@
   pkgs,
   lib,
   root,
+  borrir,
 }:
 
 let
@@ -29,6 +30,7 @@ let
       source
       clickhouse
       fuzz
+      borrir
       ;
   };
 

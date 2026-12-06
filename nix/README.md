@@ -22,6 +22,7 @@ nix/
     tools/             one file per tool (compile-db-tools.nix holds three)
     drivers/           python: per-TU driver, thread-escape checker,
                        smoke client, cc-wrapper search path helper
+    borrir/            borrIR driver, self-test and its C++ fixtures
     configs/           clang-tidy.yaml
     rules/             semgrep-clickhouse.yaml, semgrep-escape.yaml
   fuzz/
@@ -143,6 +144,58 @@ Each target writes `hidden/`:
 
 `analysis-nolint` is not part of `analysis-deep`: it adds two clang-tidy runs.
 
+## borrIR
+
+[borrIR](https://github.com/fzakaria/borrir) checks pointer ownership on LLVM
+IR, one function at a time. It is the flake input `borrir`, pinned by commit.
+
+| target | what it runs |
+|---|---|
+| `analysis-borrir` | the TUs in `analysis/scope.nix` |
+| `analysis-borrir-full` | every ClickHouse TU (`analysis/scope-full.nix`) |
+| `analysis-borrir-selftest` | `borrir/fixtures/expected.json`, a table of C and C++ cases; fails on a mismatch |
+
+`borrir/borrir-check.py` compiles each C or C++ TU to IR with its own command
+from the compile DB, and maps each finding back to the C++ line. Findings in
+libc++ and `contrib/` are dropped. Output:
+
+- `unique.txt`, `count.txt`: the ownership findings. `E0001` use after move,
+  `E0002` use after free, `E0005` pointer to a local escapes, `E0007` leak,
+  `E0008` pointer freed on one branch only.
+- `report.txt`: the same, with the IR lines that explain each one.
+- `aliasing.txt`: `E0003`, `E0004`, `E0006`, `W0001`. These are Rust rules (one
+  mutable borrow at a time). C++ allows this, so they are not counted.
+
+Limits:
+
+- It knows `new`/`delete` and `malloc`/`free`, not ClickHouse's `Allocator` or
+  `Arena`, and it does not look into called functions.
+- A pointer handed to a call that may keep it is no longer tracked. So most
+  RAII code gives no finding, right or wrong.
+- borrIR gets 4 GiB per TU (`BORRIR_MEMORY` in the driver), because some TUs
+  need more than 20 GB. `coverage.txt` lists the TUs over the limit.
+- A leak on the exception path (`resume`) is not reported.
+
+The first run over the default scope (2026-12-06, borrIR `83aa4a7`) checked 1798
+of 1801 TUs in 13 minutes. `Settings.cpp`, `QueryFuzzer.cpp` and
+`FormatFactory.cpp` need more than 4 GiB. It gave 34 findings, all false
+positives, of these kinds:
+
+- `new T(...)` in an expression with temporaries: the compiler's own `delete`,
+  for when the constructor throws, makes the pointer "maybe freed".
+- `closedir` in a `SCOPE_EXIT`: borrIR does not look into the lambda.
+- An allocation function that returns its result after a null check, also after
+  `new (std::nothrow)`.
+- A pointer to a local that is stored and reset before the return (PCRE,
+  `ParserExpression`).
+- `delete p; p = nullptr;` followed by `delete p` (Poco), and `closedir` in a
+  loop that returns (musl `glob`).
+
+That is why it is not part of a tier.
+
+To update: change the commit in `flake.nix`, run `nix flake lock`, then
+`nix build .#analysis-borrir-selftest`.
+
 ## Fuzz harnesses
 
 ClickHouse's own libFuzzer harnesses (the binaries the CI fuzzer job runs),
@@ -182,5 +235,6 @@ Reproduce a crash: `nix build .#fuzz && ./result/bin/<harness> <crash-file>`.
 |------------------------------------------|----------------------------|
 | `analysis-quick`                         | minutes                    |
 | `analysis-compile-db`                    | ~10 min (configure + generators) |
+| `analysis-borrir`                        | ~15 min, plus the compile DB |
 | `analysis-standard`                      | hours, dominated by clang-tidy |
 | `clickhouse`, `clickhouse-asan`, `fuzz`  | a full ClickHouse build each |
