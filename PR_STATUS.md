@@ -1,13 +1,13 @@
 # ClickHouse PR tracking
 
-Last update: 2026-12-04
+Last update: 2026-12-06
 
 This file is the source of truth for the PR work. Update it in a new commit on branch `pr-status` when something changes. The branch is for the fork only; it is not for upstream.
 
 ## Overview
 
 - **Merged upstream:** #135879 (size suffix overflow), approved and merged by a maintainer on 2026-12-01, merge commit `c8f872209f2`.
-- **Open upstream:** #136086 (use-after-move in `ParallelParsingInputFormat`). Labels `comp-formats` and `external` only, so the full CI has not run (a maintainer must add `can be tested`). No review yet.
+- **Open upstream:** #136086 (use-after-move in `ParallelParsingInputFormat`). Has the `can be tested` label; the full CI passed on head `83a78e1b890` (checked 2026-12-06: 115 passed, 88 skipped, 0 failed). No maintainer review yet.
 - **Open upstream:** #137174 (`scheduleFromThreadPoolUnsafe` owns its task; same branch as fork #8). Opened 2026-12-03, ready for review. We pause here and wait for the reaction before the next upstream PR.
 - **Open upstream:** #137349 (`SerializationDetached` reads the BLOB as it arrives; same branch as fork #9). Opened 2026-12-04, ready for review. Chosen as the next one because it has the most user impact of the remaining PRs: `enable_parallel_blocks_marshalling` is on by default since 25.6, so the initiator of every distributed query runs this code.
 - **Open on the fork:** #2 (to be split, see the plan), #3, #4 and #6; drafts #9, #10, #11 and #12.
@@ -19,10 +19,11 @@ This file is the source of truth for the PR work. Update it in a new commit on b
 | [#135879](https://github.com/ClickHouse/ClickHouse/pull/135879) Fix integer overflow in setting values with a size suffix | ClickHouse/ClickHouse | `fix-size-suffix-overflow` | Merged 2026-12-01 | None. The branch `fix-size-suffix-overflow` can be deleted |
 | [#1](https://github.com/randomizedcoder/ClickHouse/pull/1) Fix integer overflow in `readTextWithSizeSuffix` | randomizedcoder/ClickHouse | `fix-size-suffix-overflow` | Closed | None |
 | `nix` branch: nix flake for static analysis, escape analysis and fuzzing | randomizedcoder/ClickHouse | `nix` | No PR | Decide if it should become a PR |
+| `nix-borrir` branch: borrIR ownership checks in the nix flake | randomizedcoder/ClickHouse | `nix-borrir` | Pushed 2026-12-06, no PR | None. Run again when the borrIR version changes |
 | [#2](https://github.com/randomizedcoder/ClickHouse/pull/2) NOLINT cleanup: std::forward fix, string_view copies, named markers | randomizedcoder/ClickHouse | nolint-cleanup | Open (fork) | #135879 is merged, so the split can start; see "Plan for fork PR #2" |
 | #3 Throw on a bad PostgreSQL LSN instead of returning a wrong value (https://github.com/randomizedcoder/ClickHouse/pull/3) | randomizedcoder/ClickHouse | fix-postgresql-lsn-parse | Open (fork) | Review on the fork, then decide on upstream |
 | #4 Stop the ForkProcessor loop after the chunk is moved (https://github.com/randomizedcoder/ClickHouse/pull/4) | randomizedcoder/ClickHouse | fork-processor-move-last | Open (fork) | Review on the fork, then decide on upstream |
-| [#136086](https://github.com/ClickHouse/ClickHouse/pull/136086) Fix use-after-move in `ParallelParsingInputFormat` (was fork [#5](https://github.com/randomizedcoder/ClickHouse/pull/5), closed 2026-12-01) | ClickHouse/ClickHouse | parallel-parsing-use-after-move | Open (upstream), waiting for the `can be tested` label and CI | Head `83a78e1b890` since 2026-12-01: SQL test `05979_parallel_parsing_defaults_several_chunks` added after reviewer feedback (4 cases; went through fork #7, now closed), description updated, reply posted. Check the CI run on the new head (tidy and style first), then wait for a maintainer review |
+| [#136086](https://github.com/ClickHouse/ClickHouse/pull/136086) Fix use-after-move in `ParallelParsingInputFormat` (was fork [#5](https://github.com/randomizedcoder/ClickHouse/pull/5), closed 2026-12-01) | ClickHouse/ClickHouse | parallel-parsing-use-after-move | Open (upstream), CI passed, waiting for a maintainer review | Head `83a78e1b890` since 2026-12-01: SQL test `05979_parallel_parsing_defaults_several_chunks` added after reviewer feedback (4 cases; went through fork #7, now closed), description updated, reply posted. CI passed on this head. Wait for a maintainer review; decide on the byte count issue (see "Open items") |
 | [#137174](https://github.com/ClickHouse/ClickHouse/pull/137174) Let `scheduleFromThreadPoolUnsafe` own its task (also fork [#8](https://github.com/randomizedcoder/ClickHouse/pull/8)) | ClickHouse/ClickHouse | schedule-from-thread-pool-lvalue | Open (upstream) since 2026-12-03, ready for review | Head `7b8f92a29d6`. Merges cleanly into upstream `master`. Wait for the labels, CI and the first reaction |
 | #6 Keep the block reference when a non-const FieldRef is copied (https://github.com/randomizedcoder/ClickHouse/pull/6) | randomizedcoder/ClickHouse | fieldref-copy-keeps-block | Open (fork) | Functional tests done 2026-11-30, no regression seen. Review on the fork, then decide on upstream |
 | [#8](https://github.com/randomizedcoder/ClickHouse/pull/8) `scheduleFromThreadPoolUnsafe` owns its task | randomizedcoder/ClickHouse | `schedule-from-thread-pool-lvalue` | Closed 2026-12-03 (moved upstream) | None |
@@ -73,6 +74,22 @@ Branch `nix-nolint-audit` (from `nix`, pushed) adds the NOLINT audit. It stays o
 - Of the 1010 bare markers: 429 can name their check, 273 hide nothing, 308 are still not analysed (after a second run on 165 more TUs, 2026-11-30)
 - 11 markers are written `// NOLINT (x)`; the space makes them bare
 - Fixes go to branch `nolint-cleanup` (from `master`), PR to the fork
+
+## borrIR (2026-12-06)
+
+Branch `nix-borrir` (from `nix-nolint-audit`, pushed to the fork, no PR), commit `6c27c54bb82`. borrIR checks pointer ownership (leaks, use after free, pointers to locals) on LLVM IR. It is not in any tier.
+
+**Result: no real bug found.** All 53 findings were read in the source; all are false positives.
+
+| Target | Time | Files checked | Findings |
+| --- | --- | --- | --- |
+| `analysis-borrir` (default scope) | 15 min | 1798 of 1801 | 34 |
+| `analysis-borrir-full` (full tree) | 1 h 59 min | 5156 of 5168 | 53 |
+
+- **The 19 findings only in the full run:** 17 come from the `delete` that the compiler adds for a constructor that throws (9 of them are `Poco::JSON::Parser`, 3 are TCP handler factories); 1 is `BlockData::create`, where `BlockPtr` owns the memory; 1 is `RefreshTask.cpp:1754`, where the pointer is reset under the mutex before the local is destroyed.
+- **12 files not checked:** 8 need more than 4 GiB (`Server.cpp`, `QueryFuzzer.cpp`, `Settings.cpp`, `FormatFactory.cpp`, `FunctionsConversion_reg.cpp`, `vectorFunctions.cpp`, `AdaptiveAggregation/Merge.cpp`, `Aggregator.cpp`); 4 need more than 15 minutes (`AggregateFunctionUniq.cpp`, `AggregateFunctionsArgMinArgMax.cpp`, `FunctionsConversion.cpp`, `modulo.cpp`).
+- **Limits:** borrIR does not look into called functions and misses leaks on the exception path, so this does not prove that there are no ownership bugs. About 112,000 aliasing results (Rust rules) were not reviewed.
+- **Memory:** the first run had no memory limit and crashed the machine. The driver now allows 4 GiB per process and 4 processes at once. Keep these limits.
 
 ## NOLINT audit findings
 
@@ -279,7 +296,8 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 ## Open items
 
 - [x] Upstream #135879: merged 2026-12-01
-- [ ] Upstream #136086: head `83a78e1b890` with the SQL test (2026-12-01). Needs the `can be tested` label from a maintainer; then check CI (tidy and style first) and watch for the review
+- [ ] Upstream #136086: head `83a78e1b890` with the SQL test (2026-12-01). CI passed (checked 2026-12-06). Wait for a maintainer review
+- [ ] Byte count bug near #136086, not caused by it: the CI AI review says reused units in `ParallelParsingInputFormat` keep old `approx_chunk_sizes`, so the read progress is wrong (870 bytes reported for a 476-byte file). It gives a SQL reproduction and asks for an issue. Not checked by us yet. Next: run the reproduction, then decide on an issue or a fix
 - [ ] Upstream #137174: opened 2026-12-03. Wait for the reaction
 - [ ] Upstream #137349 (fork #9): opened 2026-12-04 at the user's request. Wait for the labels, CI and the reaction; no other PR goes upstream before that
 - [ ] Fork #9: still an open draft; close it with a non-linking comment, as was done for #8, if the user asks
@@ -288,6 +306,8 @@ Source: `tmp/clickhouse-pr-review.md`, two rounds. All four fixes were accepted;
 - [ ] Split fork #2 into small branches (plan above)
 - [x] Branch `remove-stale-nolint`: 37 stale markers removed, 9 named (2026-12-03)
 - [x] Four draft PRs in the fork: #8, #9, #10, #11 (2026-12-03)
+- [x] borrIR added to the flake, full run done and reviewed (2026-12-06, branch `nix-borrir`)
+- [ ] Optional: add the full run numbers to `nix/README.md` on `nix-borrir`
 - [ ] Fix the include order bug in `tu-driver.py` on `nix-nolint-audit`, then run the audit numbers again
 - [x] Same unchecked counts in `AggregatingStep.cpp` and `WindowStep.cpp`: fixed in branch `query-plan-step-size-limits`
 - [x] #9: performance test added and measured (2026-12-03)
