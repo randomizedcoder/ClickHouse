@@ -26,6 +26,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 4 | 2026-12-23 | WS-03 `T03.1`–`T03.3`, `T03.5`, `T03.6` done; `T03.4` partial |
 | 5 | 2026-12-23 | WS-02 `T02.2`, `T02.4`, `T02.6`, `T02.8`, `T02.9` done; `T02.7` partial |
 | 6 | 2026-12-23 | WS-07 `T07.6` done (JSON family); `T07.9` partial (fuzzer matrix) |
+| 7 | 2026-12-23 | WS-07 `T07.2` partial (aggregate state spot-checks), `T07.3` done (codec dispatch) |
 
 ---
 
@@ -39,7 +40,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 1 | `T07.1` spot-checks, `T07.6` done, `T07.9` partial; rest todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 2 | `T07.1`, `T07.2`, `T07.9` partial; `T07.3` done; rest todo |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -52,7 +53,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 16 done, 7 partial, 103 todo (after session 6).
+126 tasks planned; 17 done, 8 partial, 101 todo (after session 7).
 
 ### Plan corrections {#plan-corrections}
 
@@ -341,8 +342,8 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 | Task | Status | Evidence | Findings |
 |---|---|---|---|
 | `T07.1` `Native` column encoders/decoders audit | partial | session 3 | — (hardened; `String`/`Array` verified) |
-| `T07.2` aggregate state deserialization | todo | — | — |
-| `T07.3` compression codec dispatch and parameters | todo | — | — |
+| `T07.2` aggregate state deserialization | partial | session 7 | — (spot-checks clean) |
+| `T07.3` compression codec dispatch and parameters | done | sessions 3, 7 | — (hardened) |
 | `T07.4` `CapnProto`/`Protobuf` schema loading and decoding | todo | — | — |
 | `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | todo | — | — |
 | `T07.6` JSON family | done | session 6 | — (no finding; one fragility note) |
@@ -374,3 +375,27 @@ Gaps identified so far:
 2. `MySQLPacketPayloadReadBuffer` chain reassembly and `MySQLBinaryRowInputFormat` (parameters) — only the handshake and protocol fuzzers cover MySQL framing; consider a `mysql_query_packet`-style target (native `tcp_query_packet` exists; the MySQL one does not).
 
 Status `partial` — the matrix is recorded; the remaining work is confirming the nightly job actually runs all 74 targets (config inspection) and adding gap targets during the fuzzer-build phase.
+
+### `T07.2` — Aggregate state deserialization (partial, session 7)
+
+Read: `src/Columns/ColumnAggregateFunction.cpp` (`deserializeAndInsertFromArena`, `insertFrom`, ownership/arena model), `src/AggregateFunctions/AggregateFunctionUniq.h` (deserialize), `src/Common/HashTable/HashTable.h` (`Reader::next`), `src/AggregateFunctions/QuantileTiming.h` (all variants), `src/AggregateFunctions/AggregateFunctionQuantile.h` (`insertResultInto`, `returns_float`), `src/AggregateFunctions/AggregateFunctionQuantileTiming.cpp` (registrations).
+
+Verified facts:
+
+1. **Dispatch and versioning**: states deserialize through `func->deserialize(place, buf, version, arena)`; the wire `version` is checked/relabeled at the `Native` reader level (`setVersionToAggregateFunctions`, `haveSameAggregateStateVersions` — session 3) and mismatched state versions are relabeled to the header's type rather than misparsed.
+2. **Hash-set states grow incrementally**: `HashTable::Reader` reads a varuint size then one cell per `next()` — the declared count never drives an up-front allocation.
+3. **`QuantileTiming` states are bounds-checked on read**: the tiny variant caps `new_count` at `TINY_MAX_ELEMS` (31) before `readArrayLittleEndian`; the large variant validates `count` against `SMALL_THRESHOLD + BIG_SIZE` and each index against `BIG_SIZE` with `INCORRECT_DATA`.
+4. **Empty-state reads are guarded where reachable**: the raw `QuantileTimingTiny::get(level)` has an OOB-looking `elems[count - 1]` for `count == 0`, but every registered function (`quantileTiming`, `quantilesTiming`, weighted variants — all `FloatReturnType = Float32`, `returns_float = true`) goes through `getFloat`/`getManyFloat`, which return NaN for empty states (`tiny.count ? get(...) : NaN`); the union layout reuses the `count` field as the emptiness oracle across kinds (documented). The unguarded `get`/`getMany` are internal helpers only, called under the count guard.
+5. Deep byte-level coverage of all ~100 aggregate state decoders is delegated to `aggregate_function_state_deserialization_fuzzer` (verified target, `T07.9`); the remaining manual work for `T07.2` is spot-checking the other complexity hot spots (`groupArray`, `groupUniqArray` state reads, `quantileTDigest`, `sumMap`) once the ASan/fuzzer build exists. Status `partial`.
+
+### `T07.3` — Codec dispatch and parameters (done, sessions 3 + 7)
+
+Read: `src/Compression/CompressionFactory.cpp` (`get(uint8_t)`, `checkMethodByteIsNotGated`, gate tier lookup), `src/Compression/CompressionFactory.h`, plus session 3's `CompressedReadBufferBase.cpp` record.
+
+Verified facts:
+
+1. **The wire carries only a method byte**: `CompressionCodecFactory::get(uint8_t byte_code)` maps the 1-byte family code to a registered codec, `UNKNOWN_CODEC` otherwise; the header comment is explicit — "Get codec by method byte (no params available)". Codec *parameters* (e.g. `Delta(2)` levels) live in column DDL, not in compressed blocks, so a data sender cannot pick parameters.
+2. **Experimental codecs are gated on the receive path**: `checkMethodByteIsNotGated` rejects codec families whose `enable_<family>_codec` setting is not enabled when data is received "from a client or another server" (`refuse_gated_codecs` in `readCompressedData`, session 3), with an opt-in `allow_experimental_codecs_in_received_data` escape hatch. This limits the decompression attack surface to codecs enabled by the operator.
+3. Compressed/decompressed sizes are hard-capped (512 MiB / 256 MiB, session 3) and buffers grow with arriving bytes; every codec family has a dedicated decompress fuzzer plus the dispatch-level `codec_by_method_fuzzer` (`T07.9`).
+
+No finding.
