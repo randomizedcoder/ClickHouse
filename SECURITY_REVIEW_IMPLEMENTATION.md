@@ -1,0 +1,197 @@
+# ClickHouse Security Review — Implementation Record {#implementation-record}
+
+| | |
+|---|---|
+| Status | In progress |
+| Started | 2026-12-23 |
+| Base | `39d4616658a5df991b0a4947d46ae5f54bfb1f47` (branch `security-analysis`) |
+| Plan | `SECURITY_REVIEW_PLAN.md` (source of truth for task IDs, priorities, methods) |
+| Register | `SECURITY_REVIEW_FINDINGS.md` |
+
+This document records the execution of the plan: per-task status, evidence inspected, observations, and references to findings by ID (`F-NNN`). Per the plan's disclosure rules it contains no PoCs, payloads, or exploit details; those live only in local `tmp/` artifacts.
+
+Every entry below records work actually performed. "Verified" means the claim was confirmed by reading the cited code (or running the cited command) at the recorded location; anything not yet verified is marked explicitly and tracked as open.
+
+Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with follow-up noted).
+
+---
+
+## Session log {#session-log}
+
+| # | Date | Scope |
+|---|---|---|
+| 1 | 2026-12-23 | Phase 0; WS-02 `T02.1`, `T02.3` (partial), `T02.5` (+ web-terminal/SSH interface discovery); plan correction P-1 |
+| 2 | 2026-12-23 | WS-01 `T01.1`, `T01.2`, `T01.3`, `T01.6` (partial) |
+
+---
+
+## Status dashboard {#status-dashboard}
+
+| WS | Workstream | Priority | Tasks | Done | State |
+|---|---|---|---|---|---|
+| 01 | Native TCP protocol server | P0 | 7 | 3 | `T01.6` partial; `T01.4`, `T01.5`, `T01.7` todo |
+| 02 | HTTP interface | P0 | 8 | 1 | `T02.1` done; `T02.3`, `T02.5` partial |
+| 03 | Wire-compatible and additional servers | P0 | 6 | 0 | todo |
+| 04 | Authentication and session management | P1 | 7 | 0 | todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
+| 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 0 | todo |
+| 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
+| 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
+| 10 | Server-side code execution features | P1 | 8 | 0 | todo |
+| 11 | Cluster internals, replication, distributed queries | P1 | 7 | 0 | todo |
+| 12 | Keeper security | P1 | 8 | 0 | todo |
+| 13 | Secrets, keys, encryption at rest and in flight | P1 | 8 | 0 | todo |
+| 14 | Backups, restore, and data movement | P2 | 5 | 0 | todo |
+| 15 | Resource exhaustion and availability | P1 | 8 | 0 | todo |
+| 16 | Client tools and local surface | P2 | 8 | 0 | todo |
+| 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
+| 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
+
+126 tasks planned; 1 done, 4 in progress, 1 partial, 120 todo (after session 2).
+
+### Plan corrections {#plan-corrections}
+
+- **P-1 (session 1).** The plan's entry-point map ([3.2](SECURITY_REVIEW_PLAN.md#trust-boundaries)) omits the **SSH protocol server**: `src/Server/SSH/` (`SSHPtyHandler`, `SSHBind`), default port 9022 (`tcp_ssh_port`), disabled by default in `programs/server/config.xml` (line ~263, commented out), requires configured host keys. When enabled it is a fully unauthenticated pre-auth network listener (libssh). Auth methods (verified in `SSHPtyHandler.cpp`): public key mapped to a ClickHouse user with `SSH_KEY` authentication, password, and `none` (succeeds only if an empty password authenticates the user). Post-auth it spawns an embedded `clickhouse-client` (PTY or exec). Added review tasks: `T02.9` (SSH server framing/handshake), `T02.10` (SSH `SetEnv`/client-option passing, see `F-003`). Also related: the web terminal (`/webterminal`, `WebTerminalRequestHandler`) serves the same embedded client over WebSocket — see `T02.5` record.
+
+---
+
+## Phase 0 — Setup {#phase-0}
+
+- [x] `build/` present (regular build, `ENABLE_FUZZING=OFF`), `build/programs/clickhouse` binary exists from prior work. Used for behavioral spot checks.
+- [ ] `build_asan` sanitizer build: deferred. A full ASan build from scratch is a multi-hour job; scheduled to start alongside Phase 2 (see `T07.9`). Manual source review proceeds first, per plan [5.3](SECURITY_REVIEW_PLAN.md#sanitizers).
+- [ ] Fuzzer builds with `ENABLE_FUZZING=ON` / `FUZZERS_SINGLE_BINARY`: deferred with `build_asan`.
+- [x] `tmp/` scratch directory present (gitignored).
+- [x] Implementation record and findings register created.
+
+---
+
+## WS-01 — Native TCP protocol server {#ws-01-record}
+
+| Task | Status | Evidence | Findings |
+|---|---|---|---|
+| `T01.1` handshake and pre-auth states | done | session 2 | — (hardened) |
+| `T01.2` post-auth query and data packet handling | done | session 2 | F-005, F-006 |
+| `T01.3` compression negotiation and codec calls | done | session 2 | — (hardened) |
+| `T01.4` `Native` block/column decoders reachable from `Data` packets | todo | — | — |
+| `T01.5` exception, cancel, and error paths | todo | — | — |
+| `T01.6` protocol revision and client-info fields | partial | session 2 | — |
+| `T01.7` TLS and `tcp_port_secure` configuration paths | todo | — | — |
+
+### `T01.1` — Handshake and pre-auth states (done, session 2)
+
+Read: `src/Server/TCPHandler.cpp` (`runImpl` lines 361–540, `receiveHello` lines 2310–2530), `src/Core/NativeProtocolHandshake.cpp` (full) and `.h`, `src/IO/ReadHelpers.h` (`readStringBinary`), `src/Compression/CompressedReadBufferBase.cpp` (size checks), `src/Compression/CompressionInfo.h`.
+
+Verified facts:
+
+1. **Authentication completes inside `receiveHello`, before any `Query` packet is read.** Methods (verified in order, lines 2441–2521): SSL client-certificate auth (falls back to password on `AUTHENTICATION_FAILED`), SSH-key challenge auth (32-byte `RAND_bytes` challenge, signature capped by `MAX_HELLO_STRING_SIZE`), then user/password. An empty user name maps to `default_session_user` (which can be set empty to reject anonymous connections; failure recorded in `system.session_log`).
+2. **Handshake strings are capped.** `NativeProtocolHandshake::readClientHello` reads client name, database, user and password with `readStringBinary(..., MAX_STRING_SIZE)` where `MAX_STRING_SIZE = 64 * 1024` (`NativeProtocolHandshake.h:23`); `readStringBinary` throws `TOO_LARGE_STRING_SIZE` **before** allocating. The interserver salt is capped by `MAX_INTERSERVER_SALT_SIZE`, the quota key by `MAX_STRING_SIZE`.
+3. **Slow-loris protection**: `handshake_timeout_milliseconds` server setting enforced as a total deadline (`in->setHandshakeTimeout`, `runImpl` line ~392); cleared after the addendum.
+4. **Early memory check**: after `receiveHello` the server runs `CurrentMemoryTracker::check()` against the server-global memory limit (with an opt-out list `users_to_ignore_early_memory_limit_check`).
+5. **Interserver marker mode on the native protocol**: a client using the `EncodedUserInfo::USER_INTERSERVER_MARKER` user with empty password enters interserver mode — rejected unless the named cluster is configured **with a secret** (verified lines 2382–2400); unauthenticated interserver peers that fail get no exception echoed (connection closed silently — deliberate anti-enumeration, lines 501–506). `Data`/`Scalar` packets received before interserver authentication are deliberately **not deserialized** (comment at lines 1367–1373).
+6. **Compression negotiation** (in `processQuery`): the compression byte must be 0 or 1, else `INCORRECT_DATA` (verified lines 2847–2852).
+
+No finding for `T01.1` — this surface is well hardened.
+
+### `T01.2` — Post-auth query and data packet handling (done, session 2)
+
+Read: `runImpl` main loop (lines 531–620), `receivePacketsExpectQuery` (lines 1350–1394), `processQuery` (lines 2743–2960), `receivePacketsExpectData` (lines 1398–1470).
+
+Verified facts:
+
+1. **Query text cap is 1 GiB.** `readStringBinary(state->query, *in)` (line ~2855) uses the default cap `DEFAULT_MAX_STRING_SIZE = 1_GiB` (`ReadHelpers.h:40`), not `MAX_STRING_SIZE`. `QueryState::query` is a `StringWithMemoryTracking` (`QueryState.h:108`), so the allocation **is** subject to per-user memory limits (`MEMORY_LIMIT_EXCEEDED` refusal) — not the unrefused `std::string` path. Recorded as **F-005** (Low): the wire allows a 1 GiB query packet per query, so a single user can wedge up to their own `max_memory_usage` per connection; `max_query_size` applies at parse time, not read time. (Correction from the session draft: an earlier draft of this note claimed `std::string` semantics — wrong, the field is memory-tracked and refused.)
+2. **Interserver mode reads the `Query` packet before authentication.** In interserver mode the HMAC covers the query text (`calculateInterserverQueryHash` over `state->query`, salt, nonce, secret — verified lines 2885–2958), so the full packet — 32-byte hash, stage, compression, query text (1 GiB cap), `readQueryParameters`, extra-roles vector (bounded by `MAX_EXTRA_ROLES`/`MAX_EXTRA_ROLE_NAME_SIZE`) — is read **before** the hash check. An unauthenticated peer that knows a cluster name (on a cluster with a secret configured) can therefore cause these allocations per connection, with the hash failing only afterwards. The design is inherent (the hash must cover the payload) and the developers explicitly chose not to deserialize `Data` packets pre-auth, but query-text reading is pre-auth. Recorded as **F-006** (Low): pre-auth memory consumption on interserver-mode connections, bounded by the 1 GiB wire cap, the string caps, and connection limits; see also `T15.1`.
+3. Interserver roles are deserialized from a bounded vector read (`MAX_EXTRA_ROLES`, `MAX_EXTRA_ROLE_NAME_SIZE`) — capped. `TablesStatusRequest` is post-auth on ordinary connections. The `QueryPlan` packet handler (`receiveQueryPlan`, line 3104) is deferred to `T01.4` follow-up.
+4. `client_info` from the wire is not trusted for interface classification: a claimed `TCP_INTERSERVER` interface is rewritten to `TCP` unless the connection is secret-authenticated interserver (verified lines 2966–2970).
+
+### `T01.3` — Compression and codec calls (done, session 2)
+
+Read: `src/Compression/CompressedReadBufferBase.cpp` (lines 30–120, `readCompressedData`, `decompressTo`), `src/Compression/CompressionInfo.h`.
+
+Verified facts:
+
+1. **Both wire sizes are hard-capped**: `size_compressed_without_checksum > DBMS_MAX_COMPRESSED_SIZE` (512 MiB) and `size_decompressed > DBMS_MAX_DECOMPRESSED_SIZE` (256 MiB) both throw `TOO_LARGE_SIZE_COMPRESSED` (verified lines 233–240).
+2. **No allocate-from-declared-size**: the comment and code (`readCompressedBlockIntoBuffer`, lines 55–73) explicitly grow the buffer *as the bytes arrive* (pre-allocation limited to `2 * DBMS_DEFAULT_BUFFER_SIZE`, then doubling as data lands) — the declared size is never used to reserve the full buffer up front. This is a deliberate hardening against exactly the decompression-bomb class this review came looking for; **no finding**.
+3. Checksum validation (CityHash128) is applied before decompression output is used; single-bit-mismatch telemetry exists for corruption detection.
+
+### `T01.6` — Protocol revision and client-info fields (partial, session 2)
+
+- Revision-gated reads verified in `NativeProtocolHandshake.cpp` (`readClientAddendumQuotaKey`, `readClientAddendumAfterQuotaKey`): quota key, chunked-protocol strings (64 KiB caps), parallel-replicas version, query-plan capabilities — all read conditionally on the client-claimed revision, all capped. No bypass found: older revisions skip fields rather than misparse. The chunked-protocol negotiation in `runImpl` (lines 444–473) validates both directions against server config.
+- Remaining: cross-check `ClientInfo` fields consumed from the wire elsewhere (initial_user, initial_address trust) — the interserver path explicitly documents that wire `client_info` is untrusted outside secret-authenticated mode (verified, note 4 above). Marking `partial` pending the `ClientInfo::read` audit.
+
+Follow-ups: `T01.4` (`NativeReader` for `Data` packets, `receiveQueryPlan`), `T01.5` (exception/cancel paths), `T01.7` (TLS setup).
+
+---
+
+## WS-02 — HTTP interface {#ws-02-record}
+
+| Task | Status | Evidence | Findings |
+|---|---|---|---|
+| `T02.1` header parsing limits and edge cases | done | session 1 | — (hardened; details below) |
+| `T02.2` auth header/token handling in `authenticateUserByHTTP` | todo | — | — |
+| `T02.3` body/chunking/`Content-Length` semantics | partial | session 1 | F-002 |
+| `T02.4` parameter and URL parsing, smuggling vectors | todo | — | — |
+| `T02.5` endpoint inventory and per-endpoint auth matrix | partial | session 1 | F-001, F-004 |
+| `T02.6` CORS and response header injection | todo | — | — |
+| `T02.7` error-path information disclosure | todo | — | — |
+| `T02.8` HTTP-path upload tables and path hints | todo | — | — |
+| `T02.9` SSH protocol server framing/handshake (added, see P-1) | todo | — | — |
+| `T02.10` SSH `SetEnv` client-option passing (added, see P-1) | todo | — | F-003 |
+
+### `T02.1` — Header parsing limits (done, session 1)
+
+Read in full: `src/Server/HTTP/ReadHeaders.cpp` (259 lines), `src/Server/HTTP/HTTPServerRequest.cpp`, `src/Server/HTTP/HTTPContext.h`, wiring in `programs/server/Server.cpp` (`Server::httpContext`, line ~4800), defaults in `src/Core/Settings.cpp` (lines ~3861–3905).
+
+Verified facts:
+
+1. **All request-line and header sizes are capped** in `readHTTPRequestHead` and `readHeaders` (`ReadHeaders.cpp`): method ≤ 32 bytes, version ≤ 8, URI ≤ `http_max_uri_size` (default 1048576), field count ≤ `http_max_fields` (default 1000), field name ≤ `http_max_field_name_size` (4096), field value ≤ `http_max_field_value_size` (131072), total ≤ `http_max_request_header_size` (10485760). Oversized input throws `Poco::Net::MessageException` → 400.
+2. **Slow-loris protection**: `http_headers_read_timeout` (default 30 s, `Settings.cpp:3892`) is enforced as a total deadline for the header phase in `HTTPServerRequest` (via `setHandshakeTimeout`), with comments referencing the attack explicitly.
+3. **Request framing is strict** (`checkBodyFraming`, `ReadHeaders.cpp`): at most one `Content-Length` (decimal only, `Poco::NumberParser::tryParse64`), rejects `Content-Length` + `Transfer-Encoding` together, rejects non-chunked `Transfer-Encoding`, rejects chunked in HTTP/1.0. Values of framing fields are kept raw (not RFC 2047-decoded) so a fronting proxy judges the same framing. This is a deliberately conservative anti-smuggling posture.
+4. **Header-injection hardening**: RFC 2047 `decodeWord` output is scanned for CR/LF/NUL and rejected; field names reject control characters; folded (obs-fold) values rejected; a post-parse pass rejects any field line starting with whitespace.
+5. **Limits come from the server's global context** (`Server::httpContext()` → `HTTPContext(context())`), so pre-auth parsing limits are operator-controlled, not request-controlled.
+6. The limit defaults were tightened in 26.1 specifically "to limit pre-authentication memory usage by HTTP connections" (settings-changelog entries in `Settings.cpp` for `http_max_fields`, `http_max_field_name_size`, `http_max_request_header_size`) — the surface was consciously hardened recently; good calibration point. Worst-case pre-auth header memory per connection ≈ 10 MiB (the total cap), bounded further by connection limits (see `T15.3`, open).
+
+No finding: this component is hardened; nothing to report beyond the observation that an operator raising `http_max_request_header_size` re-opens the pre-auth memory surface (documented behavior).
+
+### `T02.3` — Body/chunking (partial, session 1)
+
+Read: `src/IO/HTTPChunkedReadBuffer.cpp` (full), `HTTPServerRequest.cpp` body-stream setup, `HTTPHandler::handleRequest` ordering.
+
+1. **Auth ordering verified**: `HTTPHandler::processQuery` calls `authenticateUser` (line ~315) before any body read; the pre-auth `HTMLForm(settings, request)` constructor parses only the URI query string (`HTMLForm.cpp:73`). Body reads (query data, `param_` form fields, multipart) happen post-auth. The pre-auth phase is therefore headers-only.
+2. **Chunk size parsing** (`HTTPChunkedReadBuffer::readChunkHeader`): hex digits only, multiplication/addition overflow-checked (`mulOverflow`/`addOverflow`), capped at `max_chunk_size` = `HTTP_MAX_CHUNK_SIZE` = 100 GiB hardcoded (`HTTPServerRequest.cpp:28`). No allocation happens from the declared size alone in the fast path (zero-copy when the chunk fits the read buffer).
+3. **Allocation on declared size** (`nextImpl`): when the declared chunk exceeds buffered bytes, `memory.resize(chunk_size)` runs before data arrives. The `Memory` struct uses `Allocator` → `CurrentMemoryTracker::alloc` (throwing path, `Allocator.cpp:78`), so the allocation is capped by the current memory tracker — which is the query/user context while an INSERT pipeline reads the body, and the server-global context for `param_`-style body reads that happen outside query execution. Recorded as F-002 (Low): an authenticated user can make the server hold up to the then-current memory limit per connection during the receive window (`http_receive_timeout`, default 30 s, `DEFAULT_HTTP_READ_BUFFER_TIMEOUT`, `Core/Defines.h:75`); a tighter scratch-buffer cap (e.g. read `min(chunk_size, 1 MiB)` pieces) would remove the wedge. No memory-safety issue: `readStrict` + bounds are exception-safe.
+4. Bare-LF chunk headers are rejected explicitly (`skipChunkExtension`) — deliberate anti-smuggling note about a fronting proxy reading the line differently.
+5. `Expect: 100-continue` is deferred until the handler first reads the body (`shouldDeferHTTP100Continue`); when not deferred, `sendContinue()` may fire before auth (protocol-legal); the server then discards the body on auth failure. Informational only.
+
+Remaining for `T02.3`: verify `LimitReadBuffer` `read_no_less` behavior on truncated `Content-Length` bodies (exception vs EOF handling), and multipart parsing limits (`T02.4` adjacent).
+
+### `T02.5` — Endpoint inventory (partial, session 1)
+
+Read: `src/Server/HTTPHandlerFactory.cpp` (`addCommonDefaultHandlersFactory`, `addDefaultHandlersFactory`, `createHandlerFactory`, `createHTTPHandlerFactory`), `src/Server/WebUIRequestHandler.cpp`, `src/Server/WebTerminalRequestHandler.cpp`, `src/Core/ServerSettings.cpp` (`enable_webterminal`, `default_session_user`).
+
+Default HTTP port endpoints (verified registrations, `HTTPHandlerFactory.cpp:476–600`):
+
+| Path | Handler | Auth | Notes |
+|---|---|---|---|
+| `/` | `IndexRequestHandler` or config-driven static | none (static landing) | `http_server_default_response` can replace |
+| `/ping` | `PingHandler` | none | fixed response |
+| `/replicas_status` | `ReplicasStatusHandler` | none | readiness JSON |
+| `/play`, `/dashboard`, `/binary`, `/merges`, `/jemalloc`, `/schema`, `/processors-profile`, `/docs`, `/clickstack`, `/ui`, `/js/*` | WebUI handlers | none (static embedded HTML only — verified `WebUIRequestHandler.cpp`) | `/jemalloc` serves a static page, not heap data |
+| `/webterminal` | `WebTerminalRequestHandler` | WebSocket in-band auth (see below) | embedded client |
+| `/metrics` (9363 server or main port per config) | Prometheus | none by default | `T18.5` |
+| main query handler (catch-all POST/GET) | `HTTPHandler` | `authenticateUserByHTTP` | the SQL surface |
+| `/.well-known/acme-challenge/...` | `ACMERequestHandler` | none | only with `acme` config; challenge-value writes (see `T13.6`, open) |
+
+Verified observations:
+
+1. **Web terminal is enabled by default** (`enable_webterminal` = `true`, `ServerSettings.cpp:1965`): `/webterminal` upgrades to WebSocket and serves an **embedded `clickhouse-client` in a PTY** (`WebTerminalRequestHandler.cpp:744+`). The implementation is defensively written: strict same-origin `Origin` enforcement (or explicit `webterminal_allowed_origins` allowlist, verified both branches), 4 KiB cap + 5 s deadline on the pre-auth auth frame, 16 MiB cap on later frames, field-length limits (user ≤ 256, password ≤ 1024), authentication via the standard `Session::authenticate(BasicCredentials)` with the same `default_session_user` fallback as HTTP, and — importantly — the `envs` map passed to the embedded client is **forced empty** (`WebTerminalRequestHandler.cpp:752–756`) precisely to prevent CLI-flag injection. Recorded as F-004 (Informational posture note): a default-on interactive client on the SQL-facing port is a wide surface for misconfigured deployments (e.g. exposed 8123 + passwordless `default` user converts directly into an interactive terminal), though no privilege escalation exists for correctly configured users.
+2. **SSH protocol server exists** — see plan correction P-1. `SSHPtyHandler::envRequest` accepts `SetEnv`-carried variables and forwards them to the embedded client as **command-line options** (`ClientEmbedded::run`, `SSHPtyHandler.cpp:225–232`), gated by `ssh_server.enable_client_options_passing` (default **false**; when enabled the server logs "considered unsafe and shouldn't be used in production", `SSHPtyHandlerFactory.h:78–81`). With the flag on, the `pager` option executes an arbitrary command server-side (`ClientBase.cpp:1279` `ShellCommand::execute(pager)`) — RCE as the server user by design. Recorded as F-003 (Low, configuration-gated; default-off; documented-unsafe).
+3. `/replicas_status`, `/ping`: verified static/fixed content, no hostnames or paths echoed.
+
+Remaining for `T02.5`: SQL-defined handlers (`CREATE HANDLER`, `SQLDefinedHTTPHandlerFactory`) and custom config-driven handlers (`createHandlersFactoryFromConfig` keys `static`/`redirect`/`dynamic`/`predefined`) — deferred to `T02.8` work.
+
+---
+
+## WS-03 through WS-18 {#ws-03-18-records}
+
+Sections will be added as each workstream's first task starts, following the table format above.
