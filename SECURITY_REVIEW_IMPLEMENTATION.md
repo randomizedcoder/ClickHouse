@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse; `T05.5` row policies; `T05.6` quotas and settings profiles; `T05.7` access-entity persistence and `DiskAccessStorage` |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse; `T05.5` row policies; `T05.6` quotas and settings profiles; `T05.7` access-entity persistence and `DiskAccessStorage`; `T05.8` settings that bypass authorization (query/table `SETTINGS`, `additional_table_filters`, query result cache) — WS-05 fully done |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 7 | `T05.1`–`T05.7` done, 1 todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 8 | `T05.1`–`T05.8` done |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 39 done, 7 partial, 80 todo (after session 19).
+126 tasks planned; 40 done, 7 partial, 79 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -734,7 +734,7 @@ No finding. Posture notes: (3) method-count amplification is operator-controlled
 | `T05.5` row policies | done | session 19 | — (2 posture notes) |
 | `T05.6` quotas and settings profiles | done | session 19 | — |
 | `T05.7` access-entity persistence and `DiskAccessStorage` | done | session 19 | — (1 posture note) |
-| `T05.8` settings that bypass authorization | todo | | |
+| `T05.8` settings that bypass authorization | done | session 19 | — (3 posture notes) |
 
 ### `T05.1` — `AccessRights` matcher semantics (done, session 19)
 
@@ -861,3 +861,21 @@ Verified:
 7. **Threat model**: writing the access directory or the Keeper path requires host access or cluster membership — the same trust level as the server's config, not reachable via SQL. Entity file injection is not attacker-reachable in the multi-tenant model (A2).
 
 No finding. Posture note: (6) replicated access storage trusts cluster peers, like every other replicated surface.
+
+### `T05.8` — Settings that bypass authorization (done, session 19)
+
+Read: `src/Interpreters/InterpreterSetQuery.cpp` (`applySettingsFromQuery` 91–131), `src/Access/SettingsConstraints.cpp` (`checkResetToDefault`, `checkSettingsConstraintsForSettingsReset` at the `SettingsChanges` overloads), `src/Storages/MergeTree/MergeTreeData.cpp` (`checkSettingsChange`), `src/Interpreters/InterpreterInsertQuery.cpp` (1035–1093 — `SETTINGS` handling on `INSERT ... SELECT`), `src/Interpreters/InterpreterSelectQuery.cpp` (`parseAdditionalFilterConditionForTable` 486–518, application at 818–825), `src/Planner/PlannerJoinTree.cpp` (`parseAdditionalFilterAstIfNeeded` 1229–1267, `astContainsFunctionVolatileInScopeOfQuery` 1271–1295), `src/Interpreters/executeQuery.cpp` (query result cache read path 3728–3861, write path 3987–4020), `src/Interpreters/Cache/QueryResultCache.cpp` (`Key` construction and `calculateASTHashAndQueryString` 690–724, `operator==`/`KeyHasher` 726–744, `IsAccessible` 748–755), `src/Interpreters/Cache/QueryResultCacheOnDisk.cpp` (`makeFileCacheKey` 137–160), `src/Core/Settings.cpp` (`query_cache_share_between_users` 8059).
+
+Verified:
+
+1. **Query-level `SETTINGS` clauses**: a `SETTINGS` clause on a query (including one hoisted from `CREATE TABLE ... SETTINGS` engine settings into query settings) goes through `InterpreterSetQuery::applySettingsFromQuery` → `Context::checkSettingsConstraints(changes, SettingSource::QUERY)`, with the `readonly`/`allow_ddl`/profile/source checks of `T05.6` applied unchanged. Settings that stay engine-only (storage settings) are pruned from the query context and instead validated as `MergeTreeSettings` below.
+2. **Resets and defaults**: `checkResetToDefault` checks a reset against the *actual default* of the setting, not the current value — closing the historical `merge_tree_`-prefixed reset bypass (`a user can bypass a constraint declared on the canonical setting name by writing to an alias` is the sibling fix verified in `T05.6`). `checkSettingsConstraintsForSettingsReset` covers default resets hoisted from `CREATE TABLE` engine settings; `compatibility` values are allowed like any other value; custom (`custom_settings_prefixes`) settings keep the readonly/source checks.
+3. **Storage settings**: `MergeTreeData::checkSettingsChange` (`ALTER ... MODIFY SETTING`) rejects changes to readonly storage settings (skipped only for internal secondary-DDL replay, which is server-initiated), and validates polymorphic-parts settings and `storage_policy` changes. Storage settings encode no access rights — the only privilege-bearing state is the user-level settings of `T05.6`, which `SET` can only *lower* (`readonly`>1 cannot modify `readonly`, `allow_ddl=0` cannot re-enable DDL, profile switching checked against the current constraints).
+4. **`INSERT`**: carries no per-table `SETTINGS` clause of its own; the `settings_overridden_for_this_path`/`removeSettingsFromQuery` machinery in `InterpreterInsertQuery` only strips server-internal parallel-replica planner settings from the nested `SELECT` — no authorization surface (the settings in question are planner behavior, all still constraint-checked where user-set).
+5. **`additional_table_filters`** (the per-table `SETTINGS` override usable in `SELECT`): *restrictive-only*. The setting maps table alias/name → an expression string, which is parsed into an AST (`parseAdditionalFilterConditionForTable`) and assigned to `query_info.additional_filter_ast` — it can only *add* a WHERE conjunct to the table read. Synthetic data sources that borrow a table name are exempt from name matching (`isSyntheticDataSource()`), and the filter is AND-ed alongside — never instead of — the row-policy filter of `T05.5`. It cannot widen access; it is a mechanism for adding filters, not removing them.
+6. **Query result cache** (the one path where a query result is returned *without* running the interpreter, and therefore without `checkAccessRightsForSelect`): a cache hit short-circuits `executeQuery` before interpreter creation by design, so reader-side authorization is enforced by the cache *key* — `SipHash` over the AST, current database, the settings snapshot, `query_id`, `user_id`, and `current_user_roles` — plus the `IsAccessible` predicate (`entry_key.user_id == key.user_id && entry_key.current_user_roles == key.current_user_roles` unless the entry is `is_shared`). Same user + same active roles ⇒ same grants and same row policies by construction. The on-disk cache (`makeFileCacheKey`) salts `user_id` + roles into the file-cache key for non-shared entries, so the two caches agree. Entries are invalidated on table mutations and expire by TTL; hits are still charged to the quota like the executed query. `query_cache_share_between_users` (which sets `is_shared` on the *writer's* entries) defaults to **false** and its declaration warns "It is not recommended to enable this setting due to security reasons."
+7. **Conclusion**: no setting (query `SETTINGS`, per-table `SETTINGS`, profile, or cache) can bypass a grant. Privilege-bearing settings are user-level and can only be lowered via `SET`; storage settings encode no privileges; `additional_table_filters` is additive-only; the query result cache is user+roles-scoped unless sharing is explicitly enabled.
+
+No finding. Posture notes: (a) with `query_cache_share_between_users=1` (writer-side opt-in, default false), a different user reading a shared entry is served the cached result *without* their own grants or row policies being checked — that is the documented and warned tradeoff of the sharing flag, and enabling it in a multi-tenant deployment is a configuration risk, not a defect; (b) within the default TTL, a row-policy edit does not invalidate cached entries for the *same* user+roles (entries are invalidated on table mutations, not on policy edits) — a bounded staleness window inherent to TTL caches; (c) the residual `isAlwaysChangeableInReadonly` carve-out (HTTP routing/session/output-shaping settings changeable under `readonly=1`) is behavioral, carries no access rights, and is documented in code.
+
+**WS-05 is now complete (8/8).**
