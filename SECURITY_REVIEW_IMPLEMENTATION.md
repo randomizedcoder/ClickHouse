@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note); `T04.4` — external HTTP authenticator; `T04.5` — HTTP interface auth + JWT (Cloud-only) |
+| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note); `T04.4` — external HTTP authenticator; `T04.5` — HTTP interface auth + JWT (Cloud-only); `T04.6` — interserver/URL-engine credentials |
 
 ---
 
@@ -49,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
-| 04 | Authentication and session management | P1 | 7 | 5 | `T04.1`–`T04.5` done, 2 todo |
+| 04 | Authentication and session management | P1 | 7 | 6 | `T04.1`–`T04.6` done, 1 todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 30 done, 7 partial, 89 todo (after session 19).
+126 tasks planned; 31 done, 7 partial, 88 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -598,7 +598,7 @@ No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
 | `T04.3` Kerberos `GSSAcceptor` | done | session 19 | — (3 posture notes) |
 | `T04.4` external HTTP authenticator (`HTTPAuthClient`) | done | session 19 | — |
 | `T04.5` HTTP auth on the HTTP interface and JWT | done | session 19 | — (Cloud-only for JWT) |
-| `T04.6` HTTP credentials cache and URL-engine auth forwarding | todo | | |
+| `T04.6` HTTP credentials cache and URL-engine auth forwarding | done | session 19 | — (3 posture notes) |
 | `T04.7` unauthenticated request cost and enumeration | todo | | |
 
 ### `T04.1` — Local password schemes and nonce exchange (done, session 19)
@@ -683,3 +683,17 @@ Verified:
 2. **JWT is Cloud-only** — verified from four angles in the OSS tree: (a) `CREATE USER ... IDENTIFIED WITH jwt` is rejected at parse (`BAD_ARGUMENTS`); (b) `AuthenticationData::toAST` throws `SUPPORT_IS_DISABLED, "JWT is available only in ClickHouse Cloud"`; (c) the native-protocol marker ` JWT AUTHENTICATION ` is a *reserved* user name (`User::setName` throws) — no storage (including `users.xml`) can create such a user, so the client-side marker login cannot find one and fails with the uniform `AUTHENTICATION_FAILED`; (d) there is no server-side JWT verifier in the OSS tree and the HTTP `Bearer` scheme is rejected as unsupported. The `ClientInfo::jwt` wire field is read with `readStringBinaryGrowing` (bounded — covered by the `T01.6` `ClientInfo::read` audit) and has no OSS consumer. The documentation is badged Cloud-only (ephemeral users from token claims).
 
 No finding (JWT has no OSS attack surface; the HTTP surface consolidates `T02.2`'s conclusions).
+
+### `T04.6` — HTTP credentials cache and URL-engine auth forwarding (done, session 19)
+
+Read: `src/Interpreters/InterserverCredentials.cpp` (130 lines, in full), `src/Server/InterserverIOHTTPHandler.cpp` (100–132), `src/Storages/StorageURL.cpp` (the failover/credentials flow 780–830, 1343–1470; the query-condition-cache key 1240–1268), `src/Storages/StorageURLCluster.cpp` (185–215), `src/IO/ReadWriteBufferFromHTTP.cpp` (`setCredentialsFromURL` 1328–1347, `callImpl` 335–390, the redirect loop 415–450), `src/Common/HTTPHeaderFilter.h`/`.cpp`, `src/Common/RemoteHostFilter.h`, `src/Core/Settings.cpp` (`max_http_get_redirects` 3390).
+
+Verified:
+
+1. **Interserver HTTP credentials** (port 9009): HTTP Basic authentication of `interserver_http_credentials` — checked *before* endpoint dispatch and before reporting a missing endpoint (`InterserverIOHTTPHandler.cpp:112–122`); config validation rejects `user` without `password` and `password` without `user` (`NO_ELEMENTS_IN_CONFIG`); credential rotation supported (`old*` entries all accepted as valid); `allow_empty` is an explicit migration opt-in; with *no* credentials configured, only credential-less requests pass (a client that offers Basic is rejected) — the documented isolated-network posture of the interserver port (`T11.1` consolidates). Failures echo only the client's own input; the log URI is masked (`maskSensitiveQueryParametersInURI`).
+2. **URL engines — credentials come only from the URL** (`setCredentialsFromURL`): the `user:password@` userinfo of the table's URL (first-colon split), named collections, or the table's `headers` — never the session user's login credentials and never the server's interserver credentials. Credentials are cleared for each failover option that has no userinfo (no persistence across `|`-options). The operator can forbid the `Authorization` header globally: `http_forbid_headers` (case-insensitive names + RE2 regexps; an uncompilable pattern is logged and skipped with an explicit "silently forbids nothing" note) — and `checkURIUserInfo`/`checkBasicCredentials` extend the ban to URL-embedded credentials. Header names and values are validated against NUL/CR/LF (`BAD_ARGUMENTS`) — header injection into the outgoing request is closed at three layers (this filter, `checkHeaders` in `HTTPAuthClient`-style code, and the storage-level `checkHeaders` call).
+3. **Redirects**: `max_http_get_redirects` defaults to **0** (the error message documents the SSRF rationale — a malicious server redirecting to an internal resource); when enabled, *every* redirect target is re-checked against the `remote_url_allow_hosts` filter (`checkURL(current_uri)` on each `callImpl`), and the credentials (Authorization) are re-sent to the redirect target — documented in the query-condition-cache comment. Cross-host forwarding of Basic credentials after redirect is a hardening delta versus curl/browsers (which strip cross-origin credentials), but the redirect target is chosen by the host that already knows the credentials, so it exposes nothing new.
+4. **Query condition cache** (`system.query_condition_cache`): entries are keyed by a `SipHash` over the requested URL, the post-redirect URL, the credentials and the headers — credentials never appear in the cache, its logs, or part names (the comment documents exactly why: the credentials persist after redirects, so different credentials redirected to the same URL must not share an entry).
+5. **Remote host filter**: by default all URLs are allowed (`RemoteHostFilter` — "If primary_hosts, regexp_hosts and s3_buckets are empty all urls are allowed"); the SSRF posture is delegated to the `remote_url_allow_hosts` config — consolidated in `T08.3`.
+
+No finding. Posture notes: (1) unauthenticated interserver by default; (3) cross-host credential forwarding on redirect (hardening delta); (5) allow-all URL targets by default.
