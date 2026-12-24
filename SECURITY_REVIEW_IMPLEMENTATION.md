@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note) |
+| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note); `T04.4` — external HTTP authenticator |
 
 ---
 
@@ -49,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
-| 04 | Authentication and session management | P1 | 7 | 3 | `T04.1`–`T04.3` done, 4 todo |
+| 04 | Authentication and session management | P1 | 7 | 4 | `T04.1`–`T04.4` done, 3 todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 28 done, 7 partial, 91 todo (after session 19).
+126 tasks planned; 29 done, 7 partial, 90 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -596,7 +596,7 @@ No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
 | `T04.1` local password schemes and nonce exchange | done | session 19 | — (2 posture notes) |
 | `T04.2` LDAP configuration handling and filter construction | done | session 19 | — |
 | `T04.3` Kerberos `GSSAcceptor` | done | session 19 | — (3 posture notes) |
-| `T04.4` external HTTP authenticator (`HTTPAuthClient`) | todo | | |
+| `T04.4` external HTTP authenticator (`HTTPAuthClient`) | done | session 19 | — |
 | `T04.5` HTTP auth on the HTTP interface and JWT | todo | | |
 | `T04.6` HTTP credentials cache and URL-engine auth forwarding | todo | | |
 | `T04.7` unauthenticated request cost and enumeration | todo | | |
@@ -656,3 +656,19 @@ Verified:
 9. **No GSS timeouts**: no timeout is configured for the acceptor (KDC/network behavior defaults to the krb5 library), and `processToken` holds `gss_global_mutex` for the whole call — a hung KDC hangs all Kerberos authentications process-wide. Availability posture note, same class as the LDAP global mutex.
 
 No finding. Posture notes: (4) principal-mapping granularity (documented); (7) dead challenge code; (8) Kerberos availability under a hung KDC.
+
+### `T04.4` — External HTTP authenticator (done, session 19)
+
+Read: `src/Access/HTTPAuthClient.h` (125 lines, in full), `src/Access/SettingsAuthResponseParser.cpp`/`.h`, `src/Access/ExternalAuthenticators.cpp` (`checkHTTPBasicCredentials` 564–583, `parseHTTPAuthParams` 241–271), `src/IO/HTTPCommon.cpp` (`makeHTTPSession` 56–75, `isRedirect`), `src/Interpreters/Session.cpp` (application of auth-server settings 404–411, 654–655).
+
+Verified:
+
+1. **No SSRF**: the target URI comes only from server config (`<http_authenticators>` sections); the client controls nothing about host, port, path or scheme. Redirects are *not* followed — `SettingsAuthResponseParser::parse` treats any non-200 (including 3xx) as authentication failure, so the Basic credentials (user's password) are never re-sent to a redirect target.
+2. **Header forwarding**: only headers named in the server config's `forward_headers` are copied from the incoming request to the auth-server request; a CR, LF or NUL byte in a forwarded value is rejected (`BAD_ARGUMENTS`) — the code documents the exact attack this closes (an injected `Authorization` placed before the authenticator's own). `HTTPBasicCredentials::authenticate` *sets* (replaces) the `Authorization` header, so even a forwarded `Authorization` cannot win.
+3. **Username with `:` is rejected** in `checkHTTPBasicCredentials` (RFC 7617 first-colon split — the auth server would check a different user); the password may contain colons (it is the part after the first colon by construction).
+4. **Retry loop is bounded**: `max_tries` (default 3) with exponential backoff (50 ms → 1 000 ms default, config-tunable); between attempts `session->reset()` forces a fresh connection — the code documents that a partial response left on the connection must not be parsed as the next attempt's response. Timeouts: connection/receive/send default 1 000 ms each.
+5. **Response handling**: only `HTTP 200` authenticates (fail-close on anything else); the JSON body is optional; settings are read from the `settings` object (fixed key); a parse failure skips the settings but keeps the successful login; a settings-conversion failure rejects the whole login (all-or-nothing); `profile` is inserted first so its constraints bind the remaining settings.
+6. **Auth-server-provided settings are constrained**: they are applied via `checkSettingsConstraints(..., SettingSource::QUERY)` + `applySettingsChanges` in `Session::makeSessionContext` — the operator's settings profiles/constraints still bind what the auth server may set; unknown setting names throw (login rejected).
+7. **Credential forwarding is the feature**: the user's password reaches the configured auth server (BASIC scheme only; `HTTP` methods with other schemes fail in `checkPrimaryCredential`); this is an operator trust decision, like LDAP.
+
+No finding. Posture notes: (7) password forwarding to the auth server by design; (6) the auth server can set session settings within the operator's constraints.
