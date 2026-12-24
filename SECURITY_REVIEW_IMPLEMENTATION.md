@@ -31,6 +31,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 9 | 2026-12-23 | WS-07 `T07.7` partial (`Values`, CSV state machines) |
 | 10 | 2026-12-23 | WS-07 `T07.5` done (BSON / Avro / ORC / ArrowIPC), F-008 |
 | 11 | 2026-12-23 | WS-07 `T07.10` done (format-level `max_` settings audit) |
+| 12 | 2026-12-23 | WS-07 `T07.8` done (Excel/GeoJSON/DWARF/Form/Freeform), 2 hardening nits |
 
 ---
 
@@ -44,7 +45,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 5 | `T07.1`, `T07.2`, `T07.7`, `T07.9` partial; `T07.8` todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 6 | `T07.1`, `T07.2`, `T07.7`, `T07.9` partial |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -57,7 +58,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 20 done, 9 partial, 97 todo (after session 11).
+126 tasks planned; 21 done, 9 partial, 96 todo (after session 12).
 
 ### Plan corrections {#plan-corrections}
 
@@ -352,7 +353,7 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 | `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | done | session 10 | **F-008** (BSON declared-size resize) |
 | `T07.6` JSON family | done | session 6 | — (no finding; one fragility note) |
 | `T07.7` CSV/TSV/Values/HiveText/text family | partial | session 9 | — (open items) |
-| `T07.8` Excel/GeoJSON/DWARF/Form/Freeform | todo | — | — |
+| `T07.8` Excel/GeoJSON/DWARF/Form/Freeform | done | session 12 | — (2 hardening nits recorded) |
 | `T07.9` fuzzer coverage matrix and gaps | partial | session 6 | — |
 | `T07.10` format-level `max_` settings audit | done | session 11 | cross-family caps map; only gap is F-008 |
 
@@ -377,6 +378,7 @@ Gaps identified so far:
 
 1. `PostgreSQLQuoting::convertPostgreSQLQuoting` — no target (see `T03.4`).
 2. `MySQLPacketPayloadReadBuffer` chain reassembly and `MySQLBinaryRowInputFormat` (parameters) — only the handshake and protocol fuzzers cover MySQL framing; consider a `mysql_query_packet`-style target (native `tcp_query_packet` exists; the MySQL one does not).
+3. No `DWARF` target (`src/Common/Dwarf.cpp` is reachable through the `DWARF` input format/table function over user-readable files; all reads are `SAFE_CHECK`-bounded — session 12 — but it is the only un-fuzzed parser left; also relevant for the ULEB varint-length nit recorded in `T07.8`).
 
 Status `partial` — the matrix is recorded; the remaining work is confirming the nightly job actually runs all 74 targets (config inspection) and adding gap targets during the fuzzer-build phase.
 
@@ -461,3 +463,17 @@ Verified caps map (parse paths that trust wire-declared sizes, per family):
 10. **BSON**: no size-cap setting for string/binary fields — the sole gap, recorded as F-008.
 
 Conclusion: every family that trusts wire-declared sizes has a bound except `BSONEachRow` strings (F-008); families without declared sizes rely on the memory tracker, which is the intended design.
+
+### `T07.8` — Excel/GeoJSON/DWARF/Form/Freeform (done, session 12)
+
+Read: `src/Processors/Formats/Impl/XLSXReader.cpp`, `src/Processors/Formats/Impl/XMLPullParser.cpp` (435 lines), `src/IO/Archives/ZipArchiveReader.cpp`, `src/IO/Archives/ZipCompression.cpp`, `src/Common/Dwarf.cpp` (2 317 lines), `src/Processors/Formats/Impl/FormRowInputFormat.cpp`, `src/Processors/Formats/Impl/FreeformRowInputFormat.cpp`, `src/Processors/Formats/Impl/GeoJSONRowInputFormat.cpp`.
+
+Verified facts:
+
+1. **XLSX/Excel**: parsed by a hand-written non-validating `XMLPullParser` that recognises only the 5 predefined entities plus numeric character references (with a length guard, `throwUnexpected("too long entity reference")`) — there is no DTD, so XXE and billion-laughs entity expansion are structurally impossible. CDATA and comments handled in-stream. ZIP container handling strictly enforces each entry's declared `uncompressed_size` (`throwWrongSize` on overrun, end-of-entry checksum verified before the last byte is handed out, `METHOD_STORE` cross-checked); decompression streams chunk-by-chunk so memory grows with delivered bytes.
+2. **GeoJSON**: uses the standard JSON helpers with `checkJSONNestingDepth` (`input_format_json_max_depth`, session 6) and `format_geojson_validate_geometry` for degenerate rings.
+3. **DWARF**: every read in `src/Common/Dwarf.cpp` is `SAFE_CHECK`-bounded against the section size (`read<N>`, `readULEB`, `readBytes` — `len <= sp.size()` before any use). Two hardening nits: (a) `readULEB` accepts arbitrarily long varint byte sequences, so a shift of ≥ 64 bits is formally UB in `<< shift` (not memory-unsafe: the masked shift just produces a garbage value; would be flagged by a UBSan fuzzer); (b) there is no DWARF fuzzer target (noted in `T07.9` below).
+4. **Form**: reads URL-encoded key/value pairs with `readStringUntilAmpersand`/`readStringUntilEquals` — bounded by the received body, no declared sizes.
+5. **Freeform**: the regex-per-position search is step-capped (`input_format_freeform_max_search_steps`, default 4 096, throws past it) — the only format whose parse loop is inherently unbounded otherwise.
+
+No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
