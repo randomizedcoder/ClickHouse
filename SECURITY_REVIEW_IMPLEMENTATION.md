@@ -37,7 +37,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 15 | 2026-12-23 | WS-01 `T01.7` done (TLS, `tcp_port_secure`, protocol stacks) |
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
-| 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done |
+| 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
 
 ---
 
@@ -51,7 +51,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 7 | `T07.1`, `T07.2`, `T07.9` partial |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -420,15 +420,15 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 
 | Task | Status | Evidence | Findings |
 |---|---|---|---|
-| `T07.1` `Native` column encoders/decoders audit | partial | session 3 | — (hardened; `String`/`Array` verified) |
-| `T07.2` aggregate state deserialization | partial | session 7 | — (spot-checks clean) |
+| `T07.1` `Native` column encoders/decoders audit | done | sessions 3, 18 | — (hardened) |
+| `T07.2` aggregate state deserialization | done | sessions 7, 18 | — (spot-checks clean) |
 | `T07.3` compression codec dispatch and parameters | done | sessions 3, 7 | — (hardened) |
 | `T07.4` `CapnProto`/`Protobuf` schema loading and decoding | done | session 8 | — (hardened) |
 | `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | done | session 10 | **F-008** (BSON declared-size resize) |
 | `T07.6` JSON family | done | session 6 | — (no finding; one fragility note) |
 | `T07.7` CSV/TSV/Values/HiveText/text family | done | sessions 9, 13 | — |
 | `T07.8` Excel/GeoJSON/DWARF/Form/Freeform | done | session 12 | — (2 hardening nits recorded) |
-| `T07.9` fuzzer coverage matrix and gaps | partial | session 6 | — |
+| `T07.9` fuzzer coverage matrix and gaps | done | sessions 6, 18 | — |
 | `T07.10` format-level `max_` settings audit | done | session 11 | cross-family caps map; only gap is F-008 |
 
 ### `T07.6` — JSON family (done, session 6)
@@ -444,7 +444,26 @@ Verified facts:
 5. `Object::operator[]` (index access) walks with an iterator, `chassert`-guarded, used only by `Tuple`-extraction helpers.
 6. All JSON output escaping (`SimdJSONBasicFormatter::string`) escapes control bytes, quotes and backslashes — no output-side injection into embedded HTML/XML contexts from JSON strings.
 
-### `T07.9` — Fuzzer coverage matrix (partial, session 6)
+### `T07.1` — `Native` column encoders/decoders (done, sessions 3 + 18)
+
+Session 3 (recorded under `T01.4`) verified the block/column framing: dimensions capped before allocation, no reserve-from-declared-rows (`rows_to_reserve = min(rows, DEFAULT_INSERT_BLOCK_SIZE)`), type-name parse depth capped, `String` and `Array` size caps with exception-path rollback, end-of-block consistency checks.
+
+Completion (session 18) — the remaining serializations reachable from `NativeReader::read`. Read: `src/DataTypes/Serializations/SerializationLowCardinality.cpp` (full), `src/Columns/ColumnLowCardinality.cpp` (`checkIndexesAreLimited` 403–420, `insertRangeFromDictionaryEncodedColumn` 437–444), `src/DataTypes/Serializations/SerializationNullable.cpp` (228–330), `src/DataTypes/Serializations/SerializationFixedString.cpp` (108–142), `src/DataTypes/Serializations/SerializationMap.cpp` (`deserializeBinaryBulkStatePrefix` 951–996, `deserializeBucketsInfoStatePrefix` 892–935, `deserializeBinaryBulkWithMultipleStreams` 1425–1500), `src/DataTypes/DataTypeMap.cpp` (`doGetSerialization` 122–143), `src/Storages/MergeTree/MergeTreeSettings.cpp` (534–570), `src/DataTypes/Serializations/SerializationVariant.cpp` (`checkDiscriminatorValue` 41–50, `deserializeBinaryBulkWithMultipleStreams` 555–650, `deserializeCompactDiscriminators` 710–772), `src/DataTypes/Serializations/SerializationDynamic.cpp` (`reserveOrThrowTooManyTypes` 63–67, structure prefix 405–500), `src/Formats/NativeReader.cpp` (175–200, 355–375).
+
+Verified:
+
+1. **`LowCardinality`**: dictionary keys are never allocated from the wire-declared count — `deserializeDictionaryKeys` reads in `DEFAULT_BLOCK_SIZE` batches and throws `CANNOT_READ_ALL_DATA` on a short stream; the keys serialization version and the index type are validated (`checkVersion`, `checkType`); granule `num_pending_rows` is consumed as `min(limit, num_pending_rows)`; and every index value is bounds-checked against the dictionary size on **all three** read branches (`checkIndexesAreLimited` directly and via `insertRangeFromDictionaryEncodedColumn`, `INCORRECT_DATA` otherwise).
+2. **`Nullable`**: no wire-declared sizes at all (null map is a fixed 1 byte/row UInt8 read); nested/null-map size consistency is enforced after deserialization (`INCORRECT_DATA` for native); the no-null-map optimization keeps explicit row accounting.
+3. **`FixedString`**: the column grows in steps of at most `MAX_STRINGS_SIZE` bytes regardless of `limit`, with an overflow-checked resize (`__builtin_add_overflow` → `TOO_LARGE_STRING_SIZE`), alignment check on short reads (`read_bytes % n != 0` → `CANNOT_READ_ALL_DATA`), and graceful end-of-stream truncation — the top-level `column.size() != rows` check in `NativeReader` still applies.
+4. **`Map`**: the BASIC on-wire serialization delegates to the nested `Array(Tuple(K, V))` (offsets under the session-3 `Array` discipline). The bucketed serialization is chosen by the reader, never read from the input: `SerializationMap`'s version comes from the table's `map_serialization_version` MergeTree setting (default `basic`), and `NativeReader` always uses `getDefaultSerialization()`. The un-capped wire `buckets` count in `deserializeBucketsInfoStatePrefix` is therefore reachable only when reading server-written MergeTree parts, where the bucket count was written clamped to `[1, max_buckets_in_map]` (default 32) and the stream is covered by part checksums. Per-bucket row counts are cross-checked (`checkBucketsHaveSameNumberOfRows`).
+5. **`Variant`**: discriminator values are bounds-checked against the variant count on every path — BASIC bulk, compact granules (both per-value check and the RLE-filled value), and the pending-granule state (`checkDiscriminatorValue`, `INCORRECT_DATA` for native); compact `resize_fill` allocations are bounded by `min(limit, remaining_rows_in_granule)`; exact-count checks throw `CANNOT_READ_ALL_DATA`.
+6. **`Dynamic`**: structure-prefix type lists are capped — `reserveOrThrowTooManyTypes` reserves at most `DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS`, `num_dynamic_types` is checked against `MAX_DYNAMIC_TYPES_LIMIT` *before* a `+ 1` that would wrap a corrupted `SIZE_MAX` (explicit comment), `Nothing` types and duplicates are rejected, type names go through the parse-depth-capped factory or `decodeDataType` with `max_binary_type_complexity`.
+7. **`Enum` note**: binary deserialization stores the underlying integer without range validation against the enum entries (a value absent from `Enum8('a'=1)` round-trips as a number); text serialization of such a value throws `BAD_VALUE`. Known `Native`-format tolerance, no memory unsafety (the column is a plain `Int8/Int16` vector; lookups are linear searches that throw when not found). Not a finding.
+8. Numbers/`Date*`/`DateTime*`/`UUID`/`Decimal*`/`Bool`/`IPv4/6`/`Tuple` are fixed-size POD reads (or ordered nested delegation with the same `limit`) — no wire-declared sizes on these paths. Aggregate-state columns are `T07.2`.
+
+No finding — the cap-then-allocate discipline holds across the serialization families on the `Native` path.
+
+### `T07.9` — Fuzzer coverage matrix (done, sessions 6 + 18)
 
 Verified: 74 fuzzer targets with `.options` under `tests/fuzz/`, run by `ci/workflows/nightly_fuzzers.py` and `weekly_fuzzers_corpus.py` (verified in session 1 inventory). The generic `format_fuzzer` (`src/Formats/fuzzers/format_fuzzer.cpp`) pins one format per target via `FORMAT_NAME`; `tests/fuzz/seeds/sources.json` seeds format-pinned targets (`parquet_format_fuzzer`, `orc_format_fuzzer`, `avro_format_fuzzer`, `arrow_format_fuzzer`, `vortex_format_fuzzer`) from the repo corpus, `apache/parquet-testing` (pinned revision, including `bad_data` and encrypted Parquet), OSS-Fuzz corpora, and generated seeds. Coverage includes: all wire-protocol entry points (`http_request`, `mysql_handshake`/`mysql_protocol`, `postgresql_startup`/`postgres_protocol`, `tcp_query_packet`, `native_hello`/`native_reader`/`native_client`), codecs (`codec_by_method`, per-codec decompress fuzzers), serializations (`column_variant`, `serialization_dynamic/lowcardinality/variant`, `data_type_deserialization`), aggregate states (`aggregate_function_state_deserialization_fuzzer`), file formats (Parquet variant, BSON, protobuf wire, capnp schema), engine metadata (`mergetree_part`, `mergetree_checksum`, `skip_index_granule`), and infrastructure (`keeper_request`, `keeper_snapshot_changelog`, `replication_log`, `kafka_*`, `iceberg_*`, `mongodb_reply`, `oracle_*`, `mssql_*`, `pulsar_frame`, `hdfs_rpc`, `wasm`, `xml_parser`, `zip_archive_reader`, `archives`, `optimized_regexp`, `regexp_jit_differential`, `lexer`, `create_parser`, `select_parser`, `codegen_select`, `query_plan_deserialize`, `password_check`).
 
@@ -456,7 +475,11 @@ Gaps identified so far:
 
 Status `partial` — the matrix is recorded; the remaining work is confirming the nightly job actually runs all 74 targets (config inspection) and adding gap targets during the fuzzer-build phase.
 
-### `T07.2` — Aggregate state deserialization (partial, session 7)
+Completion (session 18) — nightly execution confirmed. Read: `ci/workflows/nightly_fuzzers.py`, `ci/defs/job_configs.py` (`libfuzzer_jobs` 2674–2717), `ci/jobs/libfuzzer_test_check.py` (`add_single_binary_fuzzers` 64–72, `add_format_fuzzer_instances` 75–84, `add_codec_fuzzer_instances` 87–97, `list_fuzzers`/`select_shard` 207–226).
+
+Verified: the nightly `libFuzzer tests` job is two parameterized shards (`1/2`, `2/2`) of `libfuzzer_test_check.py` with a 5.5 h timeout (5 h fuzzing per target) and the ARM fuzzers artifact + corpus as inputs. Target discovery is complete by construction: every `*_fuzzer` executable in the artifact is enumerated (`list_fuzzers`), including the single-binary targets from `clickhouse-fuzzers.list`, the format-pinned `<format>_format_fuzzer` instances (Parquet/ORC/Avro/Arrow/Vortex, synthesized with per-target `.options` setting `FORMAT_NAME`) and the codec-pinned `<codec>_decompress_fuzzer` instances (zxc/pco_codec/gdeflate/quantized). `select_shard` is a deterministic greedy weighted bin-packing (`TARGET_WEIGHTS`: only `clickhouse_fuzzer` weighs 2) over the full set — order-independent, so both shards agree on the assignment and **every target lands in exactly one shard**; both shards run nightly, so no target is skipped. Each shard uploads only its own targets' corpora (no write conflicts); `libfuzzer_notify.py` alerts on new failures and on a shard that fuzzed nothing. `.options` files (74 in `tests/fuzz/`) configure targets; an executable without `.options` still runs. The three gap targets (PostgreSQLQuoting, a MySQL query-packet target, DWARF) remain engineering follow-ups for the fuzzer-build phase — recorded above as the matrix's gaps, not open review questions.
+
+### `T07.2` — Aggregate state deserialization (done, sessions 7 + 18)
 
 Read: `src/Columns/ColumnAggregateFunction.cpp` (`deserializeAndInsertFromArena`, `insertFrom`, ownership/arena model), `src/AggregateFunctions/AggregateFunctionUniq.h` (deserialize), `src/Common/HashTable/HashTable.h` (`Reader::next`), `src/AggregateFunctions/QuantileTiming.h` (all variants), `src/AggregateFunctions/AggregateFunctionQuantile.h` (`insertResultInto`, `returns_float`), `src/AggregateFunctions/AggregateFunctionQuantileTiming.cpp` (registrations).
 
@@ -466,7 +489,16 @@ Verified facts:
 2. **Hash-set states grow incrementally**: `HashTable::Reader` reads a varuint size then one cell per `next()` — the declared count never drives an up-front allocation.
 3. **`QuantileTiming` states are bounds-checked on read**: the tiny variant caps `new_count` at `TINY_MAX_ELEMS` (31) before `readArrayLittleEndian`; the large variant validates `count` against `SMALL_THRESHOLD + BIG_SIZE` and each index against `BIG_SIZE` with `INCORRECT_DATA`.
 4. **Empty-state reads are guarded where reachable**: the raw `QuantileTimingTiny::get(level)` has an OOB-looking `elems[count - 1]` for `count == 0`, but every registered function (`quantileTiming`, `quantilesTiming`, weighted variants — all `FloatReturnType = Float32`, `returns_float = true`) goes through `getFloat`/`getManyFloat`, which return NaN for empty states (`tiny.count ? get(...) : NaN`); the union layout reuses the `count` field as the emptiness oracle across kinds (documented). The unguarded `get`/`getMany` are internal helpers only, called under the count guard.
-5. Deep byte-level coverage of all ~100 aggregate state decoders is delegated to `aggregate_function_state_deserialization_fuzzer` (verified target, `T07.9`); the remaining manual work for `T07.2` is spot-checking the other complexity hot spots (`groupArray`, `groupUniqArray` state reads, `quantileTDigest`, `sumMap`) once the ASan/fuzzer build exists. Status `partial`.
+5. Deep byte-level coverage of all ~100 aggregate state decoders is delegated to `aggregate_function_state_deserialization_fuzzer` (verified target, `T07.9`); the remaining manual work for `T07.2` is spot-checking the other complexity hot spots (`groupArray`, `groupUniqArray` state reads, `quantileTDigest`, `sumMap`).
+
+Completion (session 18) — the four named hot spots, by source review. Read: `src/AggregateFunctions/AggregateFunctionGroupArray.cpp` (`checkArraySize` 313–317, both `deserialize` implementations 350–391, 773–804), `src/AggregateFunctions/AggregateFunctionGroupUniqArray.cpp` (140–146, 291–304), `src/Common/HashTable/HashTable.h` (`read` 1824–1848), `src/AggregateFunctions/QuantileTDigest.h` (86–94, 132, 346–380), `src/AggregateFunctions/AggregateFunctionSumMap.cpp` (`deserialize` 362–420).
+
+- `groupArray` (both stored variants): wire `size`/`elems` checked against `max_elems` *before* `resize_exact` (`TOO_LARGE_ARRAY_SIZE`); bulk reads via `readStrict` (short stream throws); the `last`/RNG variants cross-check `value.size() == min(max_elems, total_values)` after reading (`INCORRECT_DATA`).
+- `groupUniqArray`: the 8-bit-type variant hard-caps the wire size at 256 (the domain size); the generic variant goes through `HashTable::read` — wire `new_size` capped at 100 000 000 000 (`TOO_LARGE_ARRAY_SIZE` — an overflow guard; the real bound is the memory tracker over the pre-sized allocation), cells then read one at a time with exception-safe destruction of what was read.
+- `quantileTDigest`: centroids capped by an explicit security constant `max_centroids_deserialize = 65536`, documented as such ("This is security parameter, preventing allocation of too much centroids in deserialize"); `readStrict`; per-centroid validity enforced after reading (`count <= 0` or NaN → `CANNOT_PARSE_INPUT_ASSERTION_FAILED`, guarding `compress()`).
+- `sumMap`: the wire `size` never sizes an allocation — the loop reads one key/value pair at a time into `merged_maps`, so growth is bounded by the input length and the memory tracker; the serialization version is validated (`BAD_ARGUMENTS` on unknown); Bool/Decimal field normalization matches what `add` stores.
+
+No finding — check-before-allocate or stream-bounded-accumulate in all four. With the session-7 record (ownership/arena model, `Uniq`, `QuantileTiming`, `HashTable::Reader::next`), the manual audit of the aggregate-state deserialization hot spots is complete; byte-level fuzzing of the full decoder population remains covered by `aggregate_function_state_deserialization_fuzzer` (`T07.9`).
 
 ### `T07.3` — Codec dispatch and parameters (done, sessions 3 + 7)
 
