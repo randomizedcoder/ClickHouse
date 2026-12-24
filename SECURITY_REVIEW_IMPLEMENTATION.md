@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep) |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 1 | `T05.1` done, 7 todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 2 | `T05.1`–`T05.2` done, 6 todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 33 done, 7 partial, 86 todo (after session 19).
+126 tasks planned; 34 done, 7 partial, 85 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -728,7 +728,7 @@ No finding. Posture notes: (3) method-count amplification is operator-controlled
 | Task | Status | Evidence | Findings |
 |---|---|---|---|
 | `T05.1` `AccessRights` matcher semantics | done | session 19 | — |
-| `T05.2` `ContextAccess` per-statement enforcement | todo | | |
+| `T05.2` `ContextAccess` per-statement enforcement | done | session 19 | — (2 posture notes) |
 | `T05.3` definer semantics for views/UDFs | todo | | |
 | `T05.4` named collections and engine-credential reuse | todo | | |
 | `T05.5` row policies | todo | | |
@@ -756,3 +756,24 @@ Verified:
 12. **Round-trip determinism**: `getElements` sorts with shorter paths first, wildcards before exact names, grants before partial revokes, non-option before option — so re-parsing a dumped grant list re-applies in the same order; `ALL` is kept as one element (every version parses it); deprecated per-source flags are subtracted because `READ, WRITE ON *` implies them.
 
 No finding. The matcher fails closed at every join: parse (grammar rejections, unknown→ALL) → level masking → exact-before-wildcard resolution → min/max containment. Extensive functional coverage exists (`01073_grant_and_revoke` and the later RBAC tests).
+
+### `T05.2` — `ContextAccess` per-statement enforcement (done, session 19)
+
+Read: `src/Access/ContextAccess.h` (in full), `src/Access/ContextAccess.cpp` (`addImplicitAccessRights` 95–348, `initialize` 380–430, `checkAccessImplHelper` 830–1075 incl. the `PrecalculatedFlags` matrix, `checkGranteeIsAllowed`/`checkCanAdministerDefaultRoles`/`isSelectGrantedWithoutPublicSystemTables`/`isGrantedWithFilter` 1283–1378), `src/Access/AccessControl.cpp` (`setValuesFromConfig` — the `access_control_improvements` defaults 355–395), `src/Access/ContextAccessParams.h`; statement sweep: `InterpreterSystemQuery.cpp` + `src/Interpreters/SystemCommands/*` (factory check 136–153, DROP REPLICA access narrowing 73–162), `InterpreterCreateIndexQuery.cpp` (rewrites to `ALTER ... ADD INDEX`), `InterpreterAlterQuery.cpp` (`getRequiredAccess` per command 1509–1511, checks at 991/1057/1139), `InterpreterSetRoleQuery.cpp` (85–175), `InterpreterBackupQuery.cpp` + `src/Backups/BackupUtils.cpp` (`getRequiredAccessToBackup` 150–225) + `RestorerFromBackup.cpp` (`checkAccessForObjectsFoundInBackup` 381–470) + `BackupsWorker.cpp` (692–693), `InterpreterUndropQuery.cpp` (42/72/117), `src/TableFunctions/ITableFunction.cpp` (source access 40–80, 365–390), `src/Planner/PlannerJoinTree.cpp` (`checkAccessRights` per-column 948–1000, `checkAccessRightsForSubquery` 448).
+
+Verified:
+
+1. **Check plumbing**: `checkAccess` dispatches through `checkAccessImplHelper<throw_if_denied, grant_option, wildcard>`; empty database binds to `params.current_database` at check time (no ambient re-resolution); an empty-database element carrying a table name is rejected by the parser; the temporary database short-circuits (temp-table access is controlled via the global `CREATE_TEMPORARY_TABLE`/`CREATE_ARBITRARY_TEMPORARY_TABLE` flags, which are not database-scoped, so the short-circuit cannot bypass them); both granted and denied outcomes are recorded in `QueryPrivilegesInfo` (`system.query_log.used_privileges`).
+2. **`readonly` matrix** (`PrecalculatedFlags`): `readonly=1` denies write access (`INSERT|OPTIMIZE`), all DDL (table/dictionary/function/workload/resource/named-collection/handler/iceberg-warehouse), write DCL (`ACCESS_MANAGEMENT−SHOW_ACCESS | IMPERSONATE`), `SYSTEM`, `KILL_QUERY`, `KILL_TRANSACTION`, arbitrary (non-`Memory`) temporary tables, *and* `CREATE_TEMPORARY_TABLE`/`CREATE_TEMPORARY_VIEW`; `readonly=2` re-allows the temporary-table pair only. Grant-option checks are always denied in readonly (`Cannot change grants in readonly mode`). HTTP GET implies readonly (the error names it).
+3. **`allow_ddl`** denies all DDL flag groups; **`allow_introspection_functions`** denies `INTROSPECTION`. Both applied after the grant check (defense in depth: the settings can only *narrow*).
+4. **Per-auth-method `GRANTS` clause** (`params.authentication_grants`): role-management flags are denied outright (fail-close, documented — the clause cannot express the admin option), `checkCanAdministerDefaultRoles` extends the denial to `SET DEFAULT ROLE` (authorized as plain `ALTER_USER`), and `addImplicitAccessRights(..., limited_by_authentication_grants=true)` restricts the implicit `system` grants to the allow-list (the query logs show the user's other credentials' queries).
+5. **Implicit rights** (`addImplicitAccessRights`): implication chains only (`CREATE_TABLE⇒CREATE_VIEW`, column flags ⇒ `SHOW_COLUMNS` ⇒ `SHOW_TABLES` ⇒ `SHOW_DATABASES`, `ALTER_TTL⇒ALTER_MATERIALIZE_TTL`, ...); the `system` database: with the default `access_control_improvements.select_from_system_db_requires_grant=true` only the `always_accessible_tables` allow-list is implicitly granted — constant tables, no-secret settings tables, session tables, and row-filtered metadata (`databases`/`tables`/`columns` hide rows); conditional grants: `users`/`roles`/`row_policies`/... only when the user already holds the matching `SHOW_*`, jemalloc tables only with `SYSTEM_JEMALLOC`, `system.user_query_log` only while the feature is enabled *and* the name is backed by the real storage (a regular table named `user_query_log` must not become world-readable — explicitly reasoned in the code). `information_schema` requires a grant by default. `TABLE_ENGINE` is implicitly granted per engine, synced with the source `READ|WRITE` grants via `StorageFactory`/`DatabaseFactory` `source_access_type`, using grant-only operations to avoid corrupting `root_with_grant_option` (#71544).
+6. **ON CLUSTER**: `access_control_improvements.on_cluster_queries_require_cluster_grant` defaults to **true** — the `CLUSTER` flag is enforced by default (cleared from the check only when the operator disables the improvement).
+7. **Source filters**: `checkAccessWithFilter`/`isGrantedWithFilter` match the request URI against `getFilters(parameter)` with `RE2::FullMatch`; table functions normalize the URI (scheme and host lower-cased) before matching, so case tricks cannot dodge a filter; the non-throwing variant exists for callers that must not disclose what would have been seen.
+8. **Grantee allow-lists**: `checkGranteeIsAllowed` matches the target's UUID against the current user's `grantees` `RolesOrUsersSet` — an `ACCESS_MANAGEMENT` holder can only manage the users/roles their `grantees` clause allows (default: all).
+9. **Statement sweep — every family checks access**: `SYSTEM` commands check in `SystemCommandFactory` (simple commands check the `access_type` before the action; `SYSTEM DROP REPLICA` narrows to the affected databases when the user has `SYSTEM_DROP_REPLICA` there, gated by `SHOW_DATABASES`; the cluster path passes `getRequiredAccessOnCluster`); `CREATE`/`DROP INDEX` rewrite to `ALTER` and check `ALTER_ADD_INDEX`/`DROP_INDEX`; `SET ROLE`/`SET DEFAULT ROLE` check readonly, `checkCanAdministerDefaultRoles`, `ALTER_USER` on the targets, and only granted roles are settable (`SET_NON_GRANTED_ROLE`), with `CURRENT_USER` tag resolution carefully ordered against the access check; `BACKUP`/`RESTORE` check `getRequiredAccessToBackup` (table/database/all, plus `backup_create_database_for_tables` requiring the whole database because the database's `CREATE` query can carry engine credentials, plus the named-collections export requiring `SHOW_NAMED_COLLECTIONS_SECRETS` and `displaySecretsInShowAndSelect` — with an explanation of the `ON CLUSTER` full-access host model) and re-check on restore (`checkAccessForObjectsFoundInBackup`); `UNDROP_TABLE` checks per table; `ATTACH` goes through `InterpreterCreateQuery`; `SELECT` (new analyzer) checks in `PlannerJoinTree::checkAccessRights` — per-column grants enforced, with subquery checks and the `columns_names_allowed_to_select` reduction; table functions check source `READ|WRITE` (with filter), `CREATE_TEMPORARY_TABLE` (unless `allow_readonly`), and `TABLE_ENGINE`.
+10. **Error messages** do not disclose grant structure beyond the required element; the missing-permissions hint is computed from the actual difference (`makeDifference`) and filtered through `filterAccessElementForHints`.
+
+No finding. Posture notes: (5) with `select_from_system_db_requires_grant=false` (operator opt-out) the whole `system` database becomes readable to every user — the allow-list is the default and the opt-out is documented; (9) `table_engines_require_grant` defaults to false (`TABLE_ENGINE` implicitly granted), documented.
+
+**Note on method**: the plan suggested verifying the statement × privilege matrix with a running server; the matrix was instead verified from code (the `PrecalculatedFlags` groups enumerate every gated flag family, and each statement family's check site was read), consistent with the review's source-audit method. A runtime matrix run can be added in the fuzzer-build phase if needed.
