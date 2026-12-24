@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse; `T05.5` row policies; `T05.6` quotas and settings profiles |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse; `T05.5` row policies; `T05.6` quotas and settings profiles; `T05.7` access-entity persistence and `DiskAccessStorage` |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 6 | `T05.1`–`T05.6` done, 2 todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 7 | `T05.1`–`T05.7` done, 1 todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 38 done, 7 partial, 81 todo (after session 19).
+126 tasks planned; 39 done, 7 partial, 80 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -733,7 +733,7 @@ No finding. Posture notes: (3) method-count amplification is operator-controlled
 | `T05.4` named collections and engine-credential reuse | done | session 19 | — |
 | `T05.5` row policies | done | session 19 | — (2 posture notes) |
 | `T05.6` quotas and settings profiles | done | session 19 | — |
-| `T05.7` access-entity persistence and `DiskAccessStorage` | todo | | |
+| `T05.7` access-entity persistence and `DiskAccessStorage` | done | session 19 | — (1 posture note) |
 | `T05.8` settings that bypass authorization | todo | | |
 
 ### `T05.1` — `AccessRights` matcher semantics (done, session 19)
@@ -845,3 +845,19 @@ Verified:
 8. **Profiles**: `SET profile` switches profiles but goes through `checkSettingsConstraints` with the *current* constraints (the new profile's constraints cannot widen what the current ones forbid); `enforceConstraintsAlongProfileChanges` segments a statement's changes around `profile` changes so the right constraint set checks each segment; resets to default are checked against the value the reset lands on (`checkSettingsConstraintsForSettingsReset`, including under `compatibility` where a reset lands on an older version's value).
 
 No finding. The quota counters are fail-close (saturating arithmetic, account-then-check), and the settings-constraint model closes the `SET`-based privilege-escalation paths (readonly, allow_ddl, alias names, profile switching, custom names, source restrictions).
+
+### `T05.7` — Access-entity persistence and `DiskAccessStorage` (done, session 19)
+
+Read: `src/Access/DiskAccessStorage.cpp` (readLists/writeLists 286–415, `reloadAllAndRebuildLists` 432–530, insert/update/remove NoLock paths 636–830, file helpers 60–95), `src/Access/AccessEntityIO.cpp` (in full, 174 lines — `serializeAccessEntity`, `deserializeAccessEntityImpl`, `checkAccessEntityHasNoQueryParameters`), `src/Access/AccessControl.cpp` (`addStoragesFromUserDirectoriesConfig` 530–594, `addStoragesFromMainConfig` 596–638, `checkNoDottedNameCollisionsOfUsersConfig`), `src/Access/MultipleAccessStorage.cpp` (`findImpl` 123–137, `authenticate` with name-collision detection 540–585), `src/Access/UsersConfigAccessStorage.h` (`isReadOnly`).
+
+Verified:
+
+1. **Entity files**: SQL access entities persist as `<uuid>.sql` files containing `ATTACH` statements, written atomically (`.tmp` then rename, optional fsync); per-type `.list` files are only an index. On a duplicate (type, name) across two `.sql` files (a crash between rename and delete), the newer by mtime wins and the older is removed — but only *after* the rebuilt lists are persisted, so a crash mid-cleanup cannot lose the entity.
+2. **Parse fail-close**: an unparsable entity file is logged and left on disk for inspection, never loaded; two entities in one file are rejected; query parameters in definitions are rejected (`checkAccessEntityHasNoQueryParameters` — no deferred-expression injection into entity files); deserialization goes through the same interpreter `update*FromQuery` paths as `CREATE USER` (with the documented legacy `allow_no_password`/`allow_plaintext_password` allowances for files the server itself wrote).
+3. **List-file failures**: a read failure triggers a full rebuild from the `.sql` files (`need_rebuild_lists.mark`); a write failure stops list writing until restart instead of corrupting the index.
+4. **Storage assembly and precedence**: the `access_control_path` disk storage is added first, then `users_config` (users.xml), then the `user_directories` entries in config order (memory, users_config, local/disk, ldap, replicated — aliases normalized, unknown types throw at startup with `UNKNOWN_ELEMENT_IN_CONFIG`). `findImpl` is first-match-wins (SQL-created entities shadow `users.xml` names). A name present in multiple storages *with different UUIDs* throws a name-collision exception at authentication (fail-close; `existing_user_storages` + the post-auth re-check closes the concurrent-insert race). `checkNoDottedNameCollisionsOfUsersConfig` guards `<user>:<role>`-style ambiguity.
+5. **`users.xml` is read-only to SQL**: `UsersConfigAccessStorage::isReadOnly() = true` — `INSERT`/`UPDATE`/`DROP` of `users.xml`-defined entities is refused by the storage-level readonly checks, so a SQL-privileged user cannot remove or weaken a `users.xml` user; the same mechanism makes `RESTORE` into a readonly storage refused.
+6. **Replicated storage**: a `ReplicatedAccessStorage` (Keeper-backed) lets cluster peers create users — trusted-cluster posture (consolidated with the WS-11/WS-13 records); the `throw_on_invalid_replicated_access_entities` improvement (default false) controls fail-open vs fail-close on invalid entries found in Keeper.
+7. **Threat model**: writing the access directory or the Keeper path requires host access or cluster membership — the same trust level as the server's config, not reachable via SQL. Entity file injection is not attacker-reachable in the multi-tenant model (A2).
+
+No finding. Posture note: (6) replicated access storage trusts cluster peers, like every other replicated surface.
