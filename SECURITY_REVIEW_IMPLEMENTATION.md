@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 3 | `T05.1`–`T05.3` done, 5 todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 4 | `T05.1`–`T05.4` done, 4 todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 35 done, 7 partial, 84 todo (after session 19).
+126 tasks planned; 36 done, 7 partial, 83 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -730,7 +730,7 @@ No finding. Posture notes: (3) method-count amplification is operator-controlled
 | `T05.1` `AccessRights` matcher semantics | done | session 19 | — |
 | `T05.2` `ContextAccess` per-statement enforcement | done | session 19 | — (2 posture notes) |
 | `T05.3` definer semantics for views/UDFs | done | session 19 | — (2 posture notes) |
-| `T05.4` named collections and engine-credential reuse | todo | | |
+| `T05.4` named collections and engine-credential reuse | done | session 19 | — |
 | `T05.5` row policies | todo | | |
 | `T05.6` quotas and settings profiles | todo | | |
 | `T05.7` access-entity persistence and `DiskAccessStorage` | todo | | |
@@ -795,3 +795,18 @@ Verified:
 9. **Handlers**: the definer of a SQL-defined HTTP handler is registered in `DefinerDependencies` (`setHandlerDefiners`/`addHandlerDefiner`), so a handler's `user` cannot be dropped while in use either (consolidates the T02.5 record).
 
 No finding. Posture notes: (1) `SQL SECURITY NONE` bodies run with the global context (full access) — gated by `ALLOW_SQL_SECURITY_NONE` at creation and by the sealed-view isolation at read time; (2) the definer model rests on the invariant that `CREATE VIEW` checks the creator's access to everything the body reads — verified in `InterpreterCreateQuery` (`checkAccess` of the create-select) and stated in `canSeeViewPlan`.
+
+### `T05.4` — Named collections and engine-credential reuse (done, session 19)
+
+Read: `src/Common/NamedCollections/NamedCollectionsFactory.cpp` (`checkAccess` 102–109, `getAllVisible` 122–129, dependency registry 612–655), `src/Common/NamedCollections/NamedCollections.cpp` (`getCreateStatement` 405–422), `src/Storages/NamedCollectionsHelpers.cpp` (`tryGetNamedCollectionWithOverrides` 402–484, `checkNamedCollectionOverride` + dictionary variant ~330–400), `src/Storages/System/StorageSystemNamedCollections.cpp` (fillData 40–85), `src/Interpreters/formatWithPossiblyHidingSecrets.cpp` (in full), `src/Interpreters/InterpreterCreateQuery.cpp` (`checkAccessToCopyMaskedDefinition` 1350–1420), `src/Interpreters/InterpreterCreateNamedCollectionQuery.cpp`/`InterpreterAlterNamedCollectionQuery.cpp`/`InterpreterDropNamedCollectionQuery.cpp` (checks + the dependency guard 30–75), `src/Core/Settings.cpp` (`check_named_collection_dependencies` 9773), `src/Access/Common/AccessType.h` (`NAMED_COLLECTION`, `INHERIT_TABLE_SECRETS`, `displaySecretsInShowAndSelect`), `src/TableFunctions/TableFunctionURL.cpp` (named-collection path 127–142), `src/Storages/StorageURL.cpp` (3307–3348).
+
+Verified:
+
+1. **Use requires the grant**: every read through `NamedCollectionFactory::get`/`tryGet` (with a context) checks `NAMED_COLLECTION` on the collection name — table functions and engines reach their collections through `tryGetNamedCollectionWithOverrides`, which calls the factory; the empty name is rejected (a grant on an empty name would be the grant on every collection).
+2. **Secret disclosure is three-way gated**: `system.named_collections` returns `HIDDEN_SECRET` for every value unless `SHOW_NAMED_COLLECTIONS_SECRETS` is held *and* `canDisplaySecrets` — the server setting `display_secrets_in_show_and_select`, the format setting, and the `displaySecretsInShowAndSelect` grant must all allow (any one missing → masked); `getAllVisible` filters the listing by `SHOW_NAMED_COLLECTIONS`; the create-statement column uses the same flag. `SHOW CREATE TABLE` and query formatting hide secrets through `formatWithPossiblyHidingSensitiveData` with the same `canDisplaySecrets`.
+3. **Credential redirection is closed**: `checkNamedCollectionOverride` — overriding a locked or secret key, *or a destination key* (e.g. `url`, `filename`, a replica's host — the `SecretArgumentsSpec::destination_keys` per source type, normalized-key matching), requires `SHOW_NAMED_COLLECTIONS_SECRETS` on that collection: a user with only `NAMED_COLLECTION` cannot make stored credentials be sent to a destination of their choice. Dictionary sources check every configuration key including `replica*` subkeys, and the combination *stores a locked data key + adds SQL to the source* requires the SECRETS grant (the SQL would run against data the stored credentials reach).
+4. **Engine-credential reuse (`CREATE TABLE ... AS`, table functions)**: `NAMED_COLLECTION` on the name (plus SECRETS for secret/destination overrides, per the above). For copying a table *definition with secrets*: with the default `inherit_table_secrets_requires_grant=false`, `checkAccessToCopyMaskedDefinition` requires `SELECT` on the source table and rejects the copy when any non-trivial row policy applies to it or to any storage the source reads through (including `Alias` target chains) — "the new table would read the rows that the policy hides"; with the improvement enabled, it requires `INHERIT_TABLE_SECRETS` (or the user can display secrets). `checkAccessToCopyMaskedDefinitionOfAliasTarget` applies the same to `Alias` targets.
+5. **Lifecycle**: `CREATE`/`ALTER`/`DROP NAMED COLLECTION` check their respective access types (`OR REPLACE` adds `DROP_NAMED_COLLECTION`); the overridability flags (`NOT OVERRIDABLE`, `SECRET`) are validated at creation; `DROP NAMED COLLECTION` is blocked with `NAMED_COLLECTION_IS_USED` while tables use the collection (`check_named_collection_dependencies` defaults to **true**, waiting for asynchronous table loading first and cleaning stale entries from failed creates — no race via still-loading tables).
+6. **Table copies of resolved values**: `tryGetNamedCollectionWithOverrides` returns a `duplicate()` of the stored collection — a table keeps the values resolved at `CREATE` time, so dropping and recreating a collection with the same name cannot alter a running table's credentials.
+
+No finding. The ACL model is layered: `NAMED_COLLECTION` (use), `SHOW_NAMED_COLLECTIONS` (list), `SHOW_NAMED_COLLECTIONS_SECRETS` + `displaySecretsInShowAndSelect` (disclose), with destination-key override analysis preventing credential redirection, and the row-policy guard preventing `CREATE TABLE AS` from laundering hidden rows through a credentials-carrying definition.
