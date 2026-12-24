@@ -29,6 +29,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 7 | 2026-12-23 | WS-07 `T07.2` partial (aggregate state spot-checks), `T07.3` done (codec dispatch) |
 | 8 | 2026-12-23 | WS-07 `T07.4` done (Cap'n Proto / Protobuf schemas) |
 | 9 | 2026-12-23 | WS-07 `T07.7` partial (`Values`, CSV state machines) |
+| 10 | 2026-12-23 | WS-07 `T07.5` done (BSON / Avro / ORC / ArrowIPC), F-008 |
 
 ---
 
@@ -42,7 +43,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 3 | `T07.1`, `T07.2`, `T07.7`, `T07.9` partial; `T07.5`, `T07.8`, `T07.10` todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 4 | `T07.1`, `T07.2`, `T07.7`, `T07.9` partial; `T07.8`, `T07.10` todo |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -55,7 +56,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 18 done, 9 partial, 99 todo (after session 9).
+126 tasks planned; 19 done, 9 partial, 98 todo (after session 10).
 
 ### Plan corrections {#plan-corrections}
 
@@ -347,7 +348,7 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 | `T07.2` aggregate state deserialization | partial | session 7 | — (spot-checks clean) |
 | `T07.3` compression codec dispatch and parameters | done | sessions 3, 7 | — (hardened) |
 | `T07.4` `CapnProto`/`Protobuf` schema loading and decoding | done | session 8 | — (hardened) |
-| `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | todo | — | — |
+| `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | done | session 10 | **F-008** (BSON declared-size resize) |
 | `T07.6` JSON family | done | session 6 | — (no finding; one fragility note) |
 | `T07.7` CSV/TSV/Values/HiveText/text family | partial | session 9 | — (open items) |
 | `T07.8` Excel/GeoJSON/DWARF/Form/Freeform | todo | — | — |
@@ -425,3 +426,18 @@ Verified facts:
 1. **`Values` rows are parsed as SQL expressions under the standard parser limits**: the format runs the real `ParserExpression` (fast literal path + slow SQL path with per-row template dedup) with `max_parser_depth` and `max_parser_backtracks` applied to the token iterator — recursion is bounded. Expression evaluation per value is the documented behavior of the format (a `VALUES` row can be an arbitrary expression, evaluated with the user's own rights — no elevation).
 2. **CSV state machine**: fields are appended as bytes arrive — there are no wire-declared sizes in CSV/TSV, so allocation is bounded by bytes actually received and by the memory tracker; quote handling (`readCSVStringInto`), delimiter handling and the two-delimiter variant (`readCSVWithTwoPossibleDelimitersImpl`, used by `HiveText`-style formats) are EOF-checked with exceptions, delimiters validated non-empty.
 3. Remaining: `readEscapedSequence` (TSV backslash escapes) and `readQuotedFieldInBracketsInto` (TSKV) deep-check; the per-format `max_` settings enumeration (`input_format_max_rows/bytes...`) belongs to `T07.10`. The whole family is covered by `format_fuzzer` instances in the nightly matrix. Status `partial`.
+
+### `T07.5` — Binary formats: Avro / BSON / MsgPack / ORC / Arrow (done, session 10)
+
+Read: `src/Processors/Formats/Impl/BSONEachRowRowInputFormat.cpp` (1 461 lines — `readBSONSize`, `readAndInsertStringImpl`, document/array/tuple readers, `ignoreBSONBytes`, `skipRow`), `src/Formats/BSONTypes.cpp`, `src/Processors/Formats/Impl/MsgPackRowInputFormat.cpp` (msgpack-c library parser at 553–570), `src/Processors/Formats/Impl/AvroRowInputFormat.cpp` (segmentation engine 1 900–2 070), `contrib/avro/lang/c++/impl/DataFile.cc` (`readDataBlock`, `checkObjectCountFitsPayload`, `MinEncodedBytesWalker`, `makeSchema`), `src/Processors/Formats/Impl/AvroRowInputFormat.h:31` (`MAX_AVRO_SCHEMA_DEPTH = 256`), `src/Processors/Formats/Impl/ORC/` (own implementation, 10 118 lines — `Reader.cpp` `readTail`/`readStripeFooter`/`getStripeRanges`, `Compression.cpp`, `Stream.cpp` `nextChunk`), `src/Processors/Formats/Impl/ArrowIPC/MessageReader.cpp` (own IPC framing).
+
+Verified facts:
+
+1. **BSON** (finding **F-008**): document/array/tuple loops bound progress by the declared document size with `in->count()` accounting and `nestedNameMaxSize` (a declared sub-document cannot run past its container); `skipRow`/`ignoreBSONBytes` validate remaining bytes. However, string/binary fields resize the column character buffer by the wire-declared `int32` size (≤4 GiB) before the bytes arrive (`readAndInsertStringImpl`), with exception-safe rollback and memory tracking but no per-format size-cap setting — same CWE-770 class as F-002, recorded as F-008 (Low).
+2. **MsgPack**: parsed by the msgpack-c library (`Parser::execute` over the in-buffer window) — typed lengths are validated by the library in place; per-value reads go through ClickHouse columns after the object is materialized in the library's zone. (`msgpack_fuzzer` covers the surface.)
+3. **Avro**: the parallel segmentation engine grows segment memory in 1 MiB steps (`AVRO_SEGMENT_COPY_STEP`) with an explicit hardening comment, rejecting negative counts and validating sync markers between steps. The contrib avro library is ClickHouse-patched: negative object/byte counts rejected in `readDataBlock`; `checkObjectCountFitsPayload` uses division (no overflow) to reject a declared object count that cannot fit the payload; `MinEncodedBytesWalker` computes the per-record minimum iteratively (memoised, cycle-safe) rather than recursively. The embedded file schema (attacker-controlled JSON) is compiled with `MAX_AVRO_SCHEMA_DEPTH = 256`, enforced by `compileJsonSchema`; the same depth is passed by the Iceberg Avro deserializer.
+4. **ORC**: the own reader validates everything — postscript length is one byte, compression block size must be in (0, 1 GiB], footer+metadata+postscript lengths are `__builtin_add_overflow`-checked against the file size, stripe offset/lengths are summed with `common::addOverflow` and checked against the file size (per-stripe, before any data read), stripe count capped at `INT32_MAX`, row count summed with overflow checks. Decompression never trusts the wire: chunk capacity is `min(block_size, maxDecompressedSize(...))` where the bound is derived from the codec's theoretical maximum ratio (`src_size × 22` Snappy, `× 32768` zstd, `× 1032` zlib, `× 256` LZ4/LZO) and `decompressChunk` enforces `dst_capacity`. Encrypted ORC and BROTLI rejected as unimplemented.
+5. **ArrowIPC**: the own `MessageReader` rejects a metadata length above 256 MiB (`MAX_REASONABLE_METADATA_LENGTH`) before allocating, validates the FlatBuffer metadata with the `flatbuffers::Verifier`, checks record-batch buffer spans (`offset + length`) with overflow-safe arithmetic against the message body length, and enforces 8-byte vector alignment. (Legacy file-footers cross-checked via `expected_metadata_length`.)
+6. All five surfaces have dedicated fuzzers in the nightly matrix (`bson_fuzzer`, `msgpack_fuzzer`, `avro_fuzzer`, `orc_fuzzer`, `arrow_fuzzer` — `T07.9`).
+
+One finding: **F-008**.
