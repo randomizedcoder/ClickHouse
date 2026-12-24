@@ -30,6 +30,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 8 | 2026-12-23 | WS-07 `T07.4` done (Cap'n Proto / Protobuf schemas) |
 | 9 | 2026-12-23 | WS-07 `T07.7` partial (`Values`, CSV state machines) |
 | 10 | 2026-12-23 | WS-07 `T07.5` done (BSON / Avro / ORC / ArrowIPC), F-008 |
+| 11 | 2026-12-23 | WS-07 `T07.10` done (format-level `max_` settings audit) |
 
 ---
 
@@ -43,7 +44,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 4 | `T07.1`, `T07.2`, `T07.7`, `T07.9` partial; `T07.8`, `T07.10` todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 5 | `T07.1`, `T07.2`, `T07.7`, `T07.9` partial; `T07.8` todo |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -56,7 +57,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 19 done, 9 partial, 98 todo (after session 10).
+126 tasks planned; 20 done, 9 partial, 97 todo (after session 11).
 
 ### Plan corrections {#plan-corrections}
 
@@ -353,7 +354,7 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 | `T07.7` CSV/TSV/Values/HiveText/text family | partial | session 9 | — (open items) |
 | `T07.8` Excel/GeoJSON/DWARF/Form/Freeform | todo | — | — |
 | `T07.9` fuzzer coverage matrix and gaps | partial | session 6 | — |
-| `T07.10` format-level `max_` settings audit | todo | — | — |
+| `T07.10` format-level `max_` settings audit | done | session 11 | cross-family caps map; only gap is F-008 |
 
 ### `T07.6` — JSON family (done, session 6)
 
@@ -441,3 +442,22 @@ Verified facts:
 6. All five surfaces have dedicated fuzzers in the nightly matrix (`bson_fuzzer`, `msgpack_fuzzer`, `avro_fuzzer`, `orc_fuzzer`, `arrow_fuzzer` — `T07.9`).
 
 One finding: **F-008**.
+
+### `T07.10` — Format-level `max_` settings audit (done, session 11)
+
+Read: `src/Core/FormatFactorySettings.h` (140 `input_/output_format` `DECLARE`s), `src/DataTypes/Serializations/SerializationString.cpp:37–54` (`checkStringSize`), `src/DataTypes/Serializations/SerializationString.h:27` (`MAX_STRING_SIZE = 16 GiB`), `src/IO/ReadHelpers.cpp:1525–1540` (JSON object-size cap), `:1983–1990` (JSON depth cap), plus the per-family records from sessions 3–10.
+
+Verified caps map (parse paths that trust wire-declared sizes, per family):
+
+1. **`RowBinary` family**: dual enforcement — the user-facing `format_binary_max_string_size` (default 1 GiB, settable to 0 to disable) *and* the hard always-on `MAX_STRING_SIZE = 16 GiB`; arrays via `format_binary_max_array_size` (1 GiB); nested type structures via `format_binary_max_object_size` (100 000) and `input_format_binary_max_type_complexity` (1 000).
+2. **JSON family**: `input_format_json_max_depth` (1 000, `TOO_DEEP_RECURSION` on the key path) and `input_format_json_max_object_size` (512 MiB, checked while streaming the object into the buffer).
+3. **`Native`/TCP**: 1M columns / 1G rows (`Core/Defines.h:184,193`, session 3), per-string 16 GiB, codec 512/256 MiB caps (session 3), query text 1 GiB (`F-005`).
+4. **Text family**: no wire-declared sizes (fields bounded by received bytes + memory tracker, session 9); `Values` under `max_parser_depth`/`max_parser_backtracks`.
+5. **Avro / ORC / ArrowIPC**: structural hardcoded caps — schema depth 256, ratio-derived decompression bounds, 256 MiB IPC metadata cap, overflow-checked footer/stripe arithmetic (session 10).
+6. **`CapnProto`/`Protobuf`**: schema nesting capped; wire walking container-bounded (session 8).
+7. **Schema inference**: `input_format_max_rows_to_read_for_schema_inference` (25 000) / `..._bytes_...` (32 MiB) — caps apply to format probing itself.
+8. **Freeform**: `input_format_freeform_max_search_steps` (4 096).
+9. **`MySQL`**: 64 KiB pre-auth message cap, 16 MiB packet chains (session 4); **`PostgreSQL`**: 10 KB pre-auth cap (session 4); **gRPC/ArrowFlight**: no cap (F-007).
+10. **BSON**: no size-cap setting for string/binary fields — the sole gap, recorded as F-008.
+
+Conclusion: every family that trusts wire-declared sizes has a bound except `BSONEachRow` strings (F-008); families without declared sizes rely on the memory tracker, which is the intended design.
