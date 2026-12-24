@@ -34,6 +34,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 12 | 2026-12-23 | WS-07 `T07.8` done (Excel/GeoJSON/DWARF/Form/Freeform), 2 hardening nits |
 | 13 | 2026-12-23 | WS-07 `T07.7` completed (TSV escapes, TSKV/Quoted bracket fields) |
 | 14 | 2026-12-23 | WS-01 `T01.5` done (exception, cancel, error paths) |
+| 15 | 2026-12-23 | WS-01 `T01.7` done (TLS, `tcp_port_secure`, protocol stacks) |
 
 ---
 
@@ -41,7 +42,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 
 | WS | Workstream | Priority | Tasks | Done | State |
 |---|---|---|---|---|---|
-| 01 | Native TCP protocol server | P0 | 7 | 5 | `T01.6` partial; `T01.7` todo |
+| 01 | Native TCP protocol server | P0 | 7 | 6 | `T01.6` partial (last open item: `ClientInfo::read` audit) |
 | 02 | HTTP interface | P0 | 10 | 7 | `T02.3` partial (form/multipart remaining), `T02.5` partial (endpoint matrix), `T02.7` partial (error paths) |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
@@ -60,7 +61,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 23 done, 8 partial, 95 todo (after session 14).
+126 tasks planned; 24 done, 8 partial, 94 todo (after session 15).
 
 ### Plan corrections {#plan-corrections}
 
@@ -88,7 +89,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | `T01.4` `Native` block/column decoders reachable from `Data` packets | done | session 3 | — (hardened) |
 | `T01.5` exception, cancel, and error paths | done | session 14 | — (hardened, attack-aware comments) |
 | `T01.6` protocol revision and client-info fields | partial | session 2 | — |
-| `T01.7` TLS and `tcp_port_secure` configuration paths | todo | — | — |
+| `T01.7` TLS and `tcp_port_secure` configuration paths | done | session 15 | — |
 
 ### `T01.1` — Handshake and pre-auth states (done, session 2)
 
@@ -162,6 +163,22 @@ Verified facts:
 6. End-of-block consistency checks: `res.rows() != rows` → `INCORRECT_DATA`; `ColumnString` size vs offsets; unknown columns rejected (unless `skip_unknown_fields`); index-mode cross-checks (`INCORRECT_INDEX`).
 
 No finding — the `Native` decoding path implements the size-cap-then-allocate discipline consistently. (`receiveQueryPlan` and the `Native`-format *file* reader share these primitives; the file path also has the same caps.) Aggregate-state deserialization (`T07.7`) remains a separate follow-up.
+
+### `T01.7` — TLS and `tcp_port_secure` configuration paths (done, session 15)
+
+Read: `programs/server/Server.cpp` (`buildProtocolStackFromConfig` 4636–4797, legacy secure path 5038–5060, `createServers` 4813–4880), `src/Server/TLSHandler.cpp` (full), `src/Server/TLSHandler.h`, `src/Server/TLSHandlerFactory.h`, `src/Server/TCPProtocolStackFactory.h`, `src/Server/TCPProtocolStackData.h`, `src/Server/TCPHandler.cpp` (certificate authentication 2440–2472), `src/Server/CertificateReloader.cpp` (238–460), `src/Access/Authentication.cpp` (`checkSSLCertificateAuthentication` 328–363, dispatch 471–478), `src/Access/Credentials.h`, the ClickHouse-patched Poco under `base/poco/` (`SSLManager.cpp`, `SSLManager.h`, `Context.cpp`, `Utility.cpp`, `VerificationErrorArgs.cpp`, `Context.h`), `src/Core/ServerSettings.cpp` (2363–2364), `src/Server/MySQLHandler.cpp` (678–681), `docs/concepts/features/security/ssl-user-auth.mdx`.
+
+Verified facts:
+
+1. **Two TLS wiring paths.** Legacy: `tcp_port_secure` → `SecureServerSocket` bound with Poco's default server context (`openSSL.server.*` config) and `TCPHandlerFactory(secure=true)` (`Server.cpp:5038–5060`). New: `Server::buildProtocolStackFromConfig` composes layered protocol stacks — `tls` and `proxy1` wrapping `tcp`/`mysql`/`postgres`/`http`/`prometheus`/`interserver` — from `<protocols>` config; a `tls` layer creates a `TLSHandlerFactory` whose handler reads layer-local TLS options (`privateKeyFile`, `certificateFile` — defaulting to the key file — `caLocation`, `verificationMode`, `verificationDepth`, `loadDefaultCAFile`, `cipherList`/`cypherList`, `cipherSuites`, `requireTLSv1`/`1_1`/`1_2`, `dhParamsFile`, `ecdhCurve`, `disableProtocols`, `extendedVerification`, `preferServerCiphers`, `TLSHandler.cpp:26–94`), falling back to the default context when no key/cert is configured. After the handshake the upgraded `SecureStreamSocket` and the configured certificate path are handed to the inner layers via `TCPProtocolStackData` (`socket`, `certificate`).
+2. **Stack validation.** Startup rejects: more than one `tls` layer in a stack; `impl` reference loops; an introspection protocol with a non-`tcp` leaf; `cipherSuites` on a `tls`/`postgres` layer without a layer-local key pair (with an ACME-specific message). This prevents ambiguous TLS configurations (e.g., two nested TLS layers with divergent trust anchors) from being accepted.
+3. **Verification semantics** (patched Poco). `verificationMode` accepts only `none`/`relaxed`/`strict`/`once`; anything else throws when the context is first built (`Utility::convertVerificationMode`). The default is `relaxed` (`SSLManager.cpp:37`) = server-side `SSL_VERIFY_PEER` (`Context.h:72`): a presented client certificate is chain-verified (depth 9, `caLocation` CA paths + default CAs by default) and a verification failure aborts the handshake — the default invalid-certificate handler is `RejectCertificateHandler` (`SSLManager.cpp:50`) and `VerificationErrorArgs` ignores errors only if a handler says so (none registered for server contexts). The ClickHouse-patched `SSLManager::verifyCallback` additionally rejects distrusted certificates at any chain depth. `strict` adds `SSL_VERIFY_FAIL_IF_NO_PEER_CERT` — for the certificate-authentication path the difference is only whether a certificate must be presented at all.
+4. **Certificate-based user authentication** (`TCPHandler.cpp:2446–2471`): a `SecureStreamSocket` connection with a peer certificate first tries `SSLCertificateCredentials` (subject/CN/SAN matching against the user's `ssl_certificate` authentication, incl. single-label wildcards and `EMAIL:` SAN case rules, `Authentication.cpp:328–363`), then falls back to password authentication on `AUTHENTICATION_FAILED` (deliberate; logged at information level), and retains the presented certificate for `session_log` regardless. The authentication layer matches subjects only — chain validity is the TLS layer's job. Cross-checked in OpenSSL: under `verificationMode: none` the server never sends `CertificateRequest` (`cert_request` set only there), and a client sending a `Certificate` message anyway is an unexpected message → handshake failure (`statem_srvr.c:219–240`), so an unverified certificate cannot be smuggled in; under `relaxed`/`strict`/`once` a presented certificate is chain-verified with failure fatal. The docs (`ssl-user-auth.mdx`) recommend `strict` and call `relaxed` a testing mode.
+5. **Live certificate reload.** `TLSHandler::run` builds one context per layer prefix, cached in the Poco `SSLManager` custom server contexts, and passes it to `CertificateReloader::tryLoad` (no restart needed). ACME is supported; static keys + ACME in the same section are rejected (`CertificateReloader.cpp:365–370`). The reloader installs `SSL_CTX_set_cert_verify_callback` on managed contexts so the reloadable CA store participates in verification; before the store is loaded the callback behaves exactly like OpenSSL's default (`findOrInsert`, `CertificateReloader.cpp:257–283`).
+6. **Require-secure-transport enforcement** (MySQL/PostgreSQL ports): `mysql_require_secure_transport` / `postgresql_require_secure_transport` check the *actual transport state*, not the client-advertised capability bit — a plaintext `HandshakeResponse` with `CLIENT_SSL` set cannot fake encryption (`MySQLHandler.cpp:678–681`, explicit comment). In-place TLS upgrade via `SecureStreamSocket::attach`. There is no equivalent setting for the native TCP port — which ports are exposed is the operator's decision (`tcp_port` vs `tcp_port_secure`), and `protocols.*` stacks make the TLS wrapping explicit.
+7. **Network-level access control.** `TCPProtocolStackFactory` applies `<protocol>.networks` entries (`ip*`, `host*`, `host_regexp*`; an unknown pattern key is a config error) via `AllowedClientHosts` and rejects disallowed peers before any handler in the stack runs (`TCPProtocolStackFactory.h:47–75`).
+
+No finding — chain validation is enforced by the TLS layer with fatal failure, the authentication layer does not claim to re-validate it, the docs state the requirement, and ambiguous or weakening configurations are rejected at startup.
 
 ---
 
