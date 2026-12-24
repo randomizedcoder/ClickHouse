@@ -23,6 +23,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 1 | 2026-12-23 | Phase 0; WS-02 `T02.1`, `T02.3` (partial), `T02.5` (+ web-terminal/SSH interface discovery); plan correction P-1 |
 | 2 | 2026-12-23 | WS-01 `T01.1`, `T01.2`, `T01.3`, `T01.6` (partial) |
 | 3 | 2026-12-23 | WS-01 `T01.4` done; WS-07 `T07.1` spot-checks (`String`, `Array` decoders) |
+| 4 | 2026-12-23 | WS-03 `T03.1`–`T03.3`, `T03.5`, `T03.6` done; `T03.4` partial |
 
 ---
 
@@ -32,7 +33,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 |---|---|---|---|---|---|
 | 01 | Native TCP protocol server | P0 | 7 | 4 | `T01.6` partial; `T01.5`, `T01.7` todo |
 | 02 | HTTP interface | P0 | 8 | 1 | `T02.1` done; `T02.3`, `T02.5` partial |
-| 03 | Wire-compatible and additional servers | P0 | 6 | 0 | todo |
+| 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
@@ -49,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 5 done, 2 partial, 119 todo (after session 3).
+126 tasks planned; 10 done, 3 partial, 113 todo (after session 4).
 
 ### Plan corrections {#plan-corrections}
 
@@ -136,6 +137,66 @@ Verified facts:
 6. End-of-block consistency checks: `res.rows() != rows` → `INCORRECT_DATA`; `ColumnString` size vs offsets; unknown columns rejected (unless `skip_unknown_fields`); index-mode cross-checks (`INCORRECT_INDEX`).
 
 No finding — the `Native` decoding path implements the size-cap-then-allocate discipline consistently. (`receiveQueryPlan` and the `Native`-format *file* reader share these primitives; the file path also has the same caps.) Aggregate-state deserialization (`T07.7`) remains a separate follow-up.
+
+---
+
+## WS-03 — Wire-compatible and additional servers {#ws-03-record}
+
+| Task | Status | Evidence | Findings |
+|---|---|---|---|
+| `T03.1` MySQL handshake and auth exchange | done | session 4 | — (hardened) |
+| `T03.2` MySQL command packet handling and result encoding | done | session 4 | — (hardened) |
+| `T03.3` PostgreSQL startup, auth, and query paths | done | session 4 | — (hardened) |
+| `T03.4` PostgreSQL wire quoting/escaping | partial | session 4 | — (fuzzing deferred) |
+| `T03.5` gRPC server setup, limits, and endpoints | done | session 4 | F-007 |
+| `T03.6` ArrowFlight ticket parsing and auth | done | session 4 | F-007 (shared) |
+
+### `T03.1` / `T03.2` — MySQL wire protocol (done, session 4)
+
+Read: `src/Server/MySQLHandler.cpp` (full), `src/IO/MySQLPacketPayloadReadBuffer.cpp` (full), `src/Core/MySQL/PacketEndpoint.cpp` (spot).
+
+Verified facts:
+
+1. **Pre-auth bound**: the handshake response is capped at `MAX_HANDSHAKE_RESPONSE_PAYLOAD_SIZE = 64 KiB` with an explicit comment that the chain-of-16-MiB-packets pattern would otherwise be unbounded (`MySQLHandler.cpp:127–133`); `handshake_timeout_milliseconds` enforced on the socket read buffer (slow-loris guard).
+2. **Transport-state TLS check**: required SSL is checked against the actual transport state, not the client's capability bit — a client cannot fake `CLIENT_SSL` in a plaintext response (`MySQLHandler.cpp:676–680`); charset and `CLIENT_PROTOCOL_41` validated.
+3. **Auth uniformity**: failures reply identically regardless of whether the user exists; `auth_response` is cleared after use; SSL-request vs handshake-response disambiguation reads at most 36 bytes from the socket with an underflow guard (`finishHandshake`, `pos > packet_size` check at line 883).
+4. **Command loop** (`run`, lines 745–810): commands executed without a MemoryTracker (`COM_INIT_DB`, `COM_FIELD_LIST`) are wrapped in `LimitReadBuffer(1000)`; packet chains validated (payload length ≤ 16 MiB, sequence-id checked in `MySQLPacketPayloadReadBuffer::nextImpl`); unknown commands rejected; per-connection errors don't leak user existence.
+5. **Prepared statements** (server-side map): capped at 10 000 entries (`MAX_PREPARED_STATEMENTS`); `comStmtExecute` re-runs the stored statement text — no client-supplied parameter injection point; per-connection (mutex-guarded) map, monotonic 32-bit ids. Minor note (not a finding): exceeding the cap clears the *whole* map — self-inflicted only.
+6. `comQuery` reads the query from the already-received payload buffer (bounded by packet/frame content); the federated-server setup path applies `max_query_size` via `LimitReadBuffer`.
+
+No finding.
+
+### `T03.3` — PostgreSQL startup and auth (done, session 4)
+
+Read: `src/Server/PostgreSQLHandler.cpp` (`run`, `startup`, `establishSecureConnection`, message loop, COPY staging at lines 114–285), `src/Core/PostgreSQLProtocol.h` (`AuthenticationManager`, message classes, `max_unauthenticated_message_size`).
+
+Verified facts:
+
+1. **Pre-auth bound**: every unauthenticated message deserializes through `deserializePayload(..., max_unauthenticated_message_size = 10000)` (`PostgreSQLProtocol.h:67`); the startup message length is validated to 9–10000 bytes before allocation (`PostgreSQLHandler.cpp:1265–1270`); initial-message length ≥ 8 enforced; `handshake_timeout_milliseconds` set with a comment acknowledging the silent-peer risk.
+2. **Auth**: SASL (SCRAM) message reads bounded by the same 10 000-byte cap; auth failures reply `28P01 Invalid user or password` uniformly (no user/enumeration oracle); output-canceled clients rethrow instead of leaking further errors. MD5/cleartext per user config handled by `AuthenticationManager` via the standard `Session` stack.
+3. **Cancellation**: `BackendKeyData` secret is a fresh random per-connection key registered in the process list; query IDs deliberately **exclude** the secret (comment at `queryIdFor` — `system.processes`/`query_log` expose query ids, so a predictable or secret-derived id would either leak or be squattable).
+4. **COPY FROM STDIN staging**: `CopyData` frames are chained as one stream with poll-interval cancellation checks (100 ms), payload staged in bounded frames — an explicit comment documents the memory-bound reasoning (no whole-advertised-payload reserve, cancellable mid-frame).
+5. Client encoding normalized and restricted to UTF-8; `database` from the startup message goes through `checkSettingsConstraints` like any setting.
+
+No finding.
+
+### `T03.4` — PostgreSQL quoting/escaping (partial, session 4)
+
+Read: `src/Server/PostgreSQLQuoting.cpp` (structure, `appendQuoted`, `readDoubledQuoteToken`, escape-string decoder), `src/Core/PostgreSQLProtocol.h` (`skipOpaqueSQLToken`, `PreparedStatemetsManager`).
+
+Verified facts: `appendQuoted` is cross-dialect-correct by construction (quote doubling, backslash doubling, all control bytes incl. `\r`/`\n`/`\t` hex-escaped, DEL escaped) with comments explaining the PostgreSQL-vs-ClickHouse scanner agreement; the escape-string decoder implements the full PostgreSQL escape set (octal/hex/Unicode with surrogate pairs); `skipOpaqueSQLToken` handles nested block comments and dollar-quoted strings for parameter scanning; prepared statements are capped (`limit_statements`).
+
+Open: literalization-injection freedom of `convertPostgreSQLQuoting` is a property best established by differential fuzzing (plan [5.2](SECURITY_REVIEW_PLAN.md#fuzzers)); the fuzzer build does not currently include a `PostgreSQLQuoting` target (candidate for a new fuzzer — noted in `T07.9` follow-up). Status `partial`.
+
+### `T03.5` / `T03.6` — gRPC and ArrowFlight (done, session 4)
+
+Read: `src/Server/GRPCServer.cpp` (auth at `executeQuery` lines 1066–1102, builder setup at 2411–2420), `src/Server/ArrowFlight/ArrowFlightServer.cpp` (builder at 774–778, `handleCall` at 842), `src/Server/ArrowFlight/AuthMiddleware.h`, `programs/server/config.xml` (both ports disabled by default).
+
+Verified facts:
+
+1. **gRPC**: authentication (`session->authenticate(user, password, ...)`) runs inside `Call::executeQuery`, i.e. **after** gRPC has received and buffered the complete `QueryInfo` message; `builder.SetMaxReceiveMessageSize(config.getInt("grpc.max_receive_message_size", -1))` — default **-1 = unlimited**. Recorded as **F-007** (Low): on deployments that enable the gRPC port, a pre-auth peer can make the server buffer an arbitrarily large message; gRPC allocations are outside the server MemoryTracker. Mitigations: port disabled by default (`<grpc_port>` commented out, `config.xml:355`), documented setting.
+2. **ArrowFlight**: same `SetMaxReceiveMessageSize(-1)` with the explicit comment "As Arrow Flight servers do: a message is not limited in size" (deliberate protocol-convention choice); every call authenticates through `AuthMiddlewareFactory::startCall` before the handler (bearer token with expiry, or password), `DoExchange`/`ListFlights` not implemented; port not present in default config. Shares F-007.
+3. gRPC credentials default to `InsecureServerCredentials` when `grpc.enable_ssl` is off (passwords then travel in cleartext inside the protobuf, same as the native protocol without TLS); TLS config paths mirror the main server's.
 
 ---
 
