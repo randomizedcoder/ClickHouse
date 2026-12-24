@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 1 | `T05.1` done, 7 todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 32 done, 7 partial, 87 todo (after session 19).
+126 tasks planned; 33 done, 7 partial, 86 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -722,3 +722,37 @@ Verified:
 No finding. Posture notes: (3) method-count amplification is operator-controlled; (4) external-auth cost and mutex serialization; (8) timing-based user existence for slow-scheme users.
 
 **WS-04 is now 7/7 done.**
+
+## WS-05 — Authorization and multi-tenancy {#ws-05-record}
+
+| Task | Status | Evidence | Findings |
+|---|---|---|---|
+| `T05.1` `AccessRights` matcher semantics | done | session 19 | — |
+| `T05.2` `ContextAccess` per-statement enforcement | todo | | |
+| `T05.3` definer semantics for views/UDFs | todo | | |
+| `T05.4` named collections and engine-credential reuse | todo | | |
+| `T05.5` row policies | todo | | |
+| `T05.6` quotas and settings profiles | todo | | |
+| `T05.7` access-entity persistence and `DiskAccessStorage` | todo | | |
+| `T05.8` settings that bypass authorization | todo | | |
+
+### `T05.1` — `AccessRights` matcher semantics (done, session 19)
+
+Read: `src/Access/AccessRights.h` (251 lines, in full), `src/Access/AccessRights.cpp` (`ProtoElement` ordering 22–137, the `Node` radix trie 293–1135 incl. `getLeaf`/`tryGetLeaf`/`createChildNode`/`addGrantsRec`, level model 230–292, `getFilters` 761–770, source-filter revoke guards 1503–1548, `isGrantedImpl` dispatch 1689–1754, `getGrantableRights` 1660–1679), `src/Access/Common/AccessRightsElement.h`/`.cpp` (in full, 539 lines), `src/Parsers/parseDatabaseAndTableName.cpp` (`parseDatabaseAndTableNameOrAsterisks` 86–152), `src/Parsers/Access/parseAccessRightsElements.cpp` (in full, 296 lines), `src/Access/ContextAccess.cpp` (the `isGrantedWildcard` call site 880–935).
+
+Verified:
+
+1. **Data structure**: two parallel radix tries — `root` (grants) and `root_with_grant_option` (grant-option grants) — over name components at levels GLOBAL(0) → DATABASE(1, aliased `GLOBAL_WITH_PARAMETER` for source parameters) → TABLE(2) → COLUMN(3), character-compressed (documented examples at `AccessRights.cpp:230–292`).
+2. **Node flags and fast paths**: `flags` = (inherited − partial revokes) | explicit grants; `min_flags_with_children` = intersection over the subtree (used as the guaranteed-for-all fast accept), `max_flags_with_children` = union (fast reject). `isGranted` descends one component at a time with `flags_to_check = flags_ − min` (early accept) and a `max` early reject — every accept requires the *intersection* guarantee, so the fast paths are fail-close.
+3. **Inheritance for unseen names**: `createChildNode` gives an ephemeral child the parent's flags (masked by the level's grantable set) — this is how `GRANT SELECT ON db.*` covers a table never named in any grant, and how a wildcard node `foo*` covers `foo` itself and `foobar` (`tryGetLeaf` returns an ephemeral leaf inheriting the radix node's flags).
+4. **Wildcard grammar** (`parseDatabaseAndTableNameOrAsterisks`): `*.*`, `*` (= current database only, `default_database=true`), `db.*`, `name*` (a trailing `*` immediately after an identifier = prefix semantics), `db.table*`. `db*.table` is explicitly rejected at parse (a database wildcard cannot be combined with a table name); column lists combined with wildcards or `db.*` are rejected at parse (`parseAccessRightsElements.cpp:241`) *and* in `throwIfNotGrantable` — double fail-close.
+5. **Partial revoke shadowing**: an exact-name leaf is found before a wildcard ancestor's inherited flags — `GRANT SELECT ON foo*, REVOKE SELECT ON foo` → `isGranted(SELECT, foo)` false, `isGrantedWildcard(SELECT, foo)` true (documented at `AccessRights.cpp:509–522`); `isGrantedWildcard` reads the closest parent node's own flags, used by `ContextAccess` for checks a wildcard grant satisfies.
+6. **Level masking**: `getAllGrantableFlags(level)` masks every grant/revoke/inheritance step to the level's grantable set — a flag cannot leak across levels (e.g. `CREATE USER` is not grantable through a table-level node; column-level nodes only accept column-grantable flags).
+7. **Column granularity**: per-column leaf nodes; the vector check requires *all* listed columns granted; a table-level grant short-circuits via `min_flags_with_children` before any column node is visited; subcolumn paths are stored as `.x` children of the column node, and `isGrantedInherited` / `getColumnsWithExplicitGrantAndPrefix` expose the distinction for row-policy/masking subcolumn handling (`T05.2`/`T05.5` see the callers).
+8. **Grant option**: a separate parallel tree; `getGrantableRights` = the elements held with grant option, minus partial revokes of the option (a right whose grant option was revoked cannot be passed on); `contains`/`containsWithGrantOption` traverse *both* trees bidirectionally so partial revokes on the grantor's side correctly reduce what they can grant (documented example at 633–648).
+9. **Source-parameter grants** (`GRANT READ ON S3('s3://foo/.*')`): the filter is stored as a path under the parameter node; the RE2 pattern is compile-validated at grant time (`throwIfFilterIsNotCompilable` — an uncompilable pattern can never look accepted while granting nothing); `getFilters(parameter)` returns `(flags, filter)` pairs the callers match with `RE2::FullMatch`; wildcard-parameter + filter (`GRANT READ ON *(foo)`) is rejected at parse; partial revokes of source filters are rejected with `BAD_ARGUMENTS` in both directions — revoking a filter under an unfiltered grant, and revoking a filter that is granted only via *other* filters (a silently-narrowing revoke would deny the whole source) — fail-close.
+10. **Fail-close parsing**: an unknown access type in `REVOKE` becomes `ALL` (with `eraseNotGrantable`) so a newer keyword's revokes are not dropped by an older parser; `db*.table`, columns-on-wildcard, filter-on-wildcard all rejected.
+11. Identifier matching is byte-exact (case-sensitive), consistent with ClickHouse identifier semantics; `ON *` means the current database at grant interpretation (`replaceEmptyDatabase`), while check-time uses fully-qualified names — no ambient re-resolution.
+12. **Round-trip determinism**: `getElements` sorts with shorter paths first, wildcards before exact names, grants before partial revokes, non-option before option — so re-parsing a dumped grant list re-applies in the same order; `ALL` is kept as one element (every version parses it); deprecated per-source flags are subtracted because `READ, WRITE ON *` implies them.
+
+No finding. The matcher fails closed at every join: parse (grammar rejections, unknown→ALL) → level masking → exact-before-wildcard resolution → min/max containment. Extensive functional coverage exists (`01073_grant_and_revoke` and the later RBAC tests).
