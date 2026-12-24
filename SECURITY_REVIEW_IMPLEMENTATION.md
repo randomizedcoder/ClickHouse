@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep) |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 2 | `T05.1`–`T05.2` done, 6 todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 3 | `T05.1`–`T05.3` done, 5 todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 34 done, 7 partial, 85 todo (after session 19).
+126 tasks planned; 35 done, 7 partial, 84 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -729,7 +729,7 @@ No finding. Posture notes: (3) method-count amplification is operator-controlled
 |---|---|---|---|
 | `T05.1` `AccessRights` matcher semantics | done | session 19 | — |
 | `T05.2` `ContextAccess` per-statement enforcement | done | session 19 | — (2 posture notes) |
-| `T05.3` definer semantics for views/UDFs | todo | | |
+| `T05.3` definer semantics for views/UDFs | done | session 19 | — (2 posture notes) |
 | `T05.4` named collections and engine-credential reuse | todo | | |
 | `T05.5` row policies | todo | | |
 | `T05.6` quotas and settings profiles | todo | | |
@@ -777,3 +777,21 @@ Verified:
 No finding. Posture notes: (5) with `select_from_system_db_requires_grant=false` (operator opt-out) the whole `system` database becomes readable to every user — the allow-list is the default and the opt-out is documented; (9) `table_engines_require_grant` defaults to false (`TABLE_ENGINE` implicitly granted), documented.
 
 **Note on method**: the plan suggested verifying the statement × privilege matrix with a running server; the matrix was instead verified from code (the `PrecalculatedFlags` groups enumerate every gated flag family, and each statement family's check site was read), consistent with the review's source-audit method. A runtime matrix run can be added in the fuzzer-build phase if needed.
+
+### `T05.3` — Definer semantics for views/UDFs (done, session 19)
+
+Read: `src/Access/DefinerDependencies.h`/`.cpp` (in full), `src/Access/Common/SQLSecurityDefs.h`, `src/Storages/StorageInMemoryMetadata.cpp` (`getSQLSecurityOverriddenContext` 201–330, definer registration 150–175), `src/Storages/StorageView.cpp` (invoker-filter stripping 340–415, sealed-view step 475+, isolation helpers 660–735), `src/Storages/StorageMaterializedView.cpp` (refresh context 851–900), `src/Interpreters/InterpreterCreateQuery.cpp` (`prepareSQLSecurityOfDictionary` 2320–2386, `processSQLSecurityOption` 5296–5365, `getRequiredAccess` view branch 5040–5050), `src/Core/Settings.cpp` (defaults 10596–10630), `src/Interpreters/InsertDependenciesBuilder.cpp` (1550–1590, 1750–1775), `src/Interpreters/Access/InterpreterDropAccessEntityQuery.cpp` (definer-drop guard 70–102), `src/Dictionaries/ClickHouseDictionarySource.cpp` (257), `src/Parsers/ParserCreateFunctionQuery.cpp` + `src/Interpreters/InterpreterCreateFunctionQuery.cpp` (380–470).
+
+Verified:
+
+1. **Model**: `SQLSecurityType` INVOKER (current user's context) / DEFINER (specified user) / NONE (global context). Defaults: normal views `INVOKER`, materialized views `DEFINER` (since 24.2), streaming-table engines (Kafka/RabbitMQ/NATS/Pulsar/FileLog/S3Queue/AzureQueue) `DEFINER` (27.1+, gated by `apply_default_sql_security_to_streaming_tables`), `default_view_definer=CURRENT_USER`.
+2. **Creation-time checks**: `SET_DEFINER` is required to name a definer other than the current user; `ALLOW_SQL_SECURITY_NONE` for `NONE`; the creator's access to everything the body reads is checked by `CREATE VIEW` (the `canSeeViewPlan` comment states this invariant explicitly). A definer that is an ephemeral user is promoted to an auto-created `<user>:definer` clone with `NO_AUTHENTICATION` (cannot be logged into), auto-removed when no table or handler references it (`DefinerDependencies::releaseDefinerIfUnusedLocked`). `DROP USER` of a definer in use throws `HAVE_DEPENDENT_OBJECTS` — after waiting for asynchronous table loading and reloading SQL-defined handlers, so a still-loading view cannot be raced past the guard.
+3. **Read-time context** (`getSQLSecurityOverriddenContext`): a DEFINER/NONE body runs in a context rebuilt from the *global* context with `setUser(definer)` — never the invoker's identity. Invoker-controlled settings are stripped from the overridden context: `additional_table_filters`, `additional_result_filter`, `cluster_table_function_pushed_down_filter` (row-filter injection), `sql_security_view_isolation` (only the definer decides how much the view shows), the `*_truncate_on_insert` family (a write through the view cannot replace its target's data), `parallel_replicas_count/offset` for initial queries, and `url_base`/`s3_base` (relative sources in the body resolve against the definer's base, not one the invoker chooses). Empty `ClientInfo` user fields are stamped with the definer — with an in-code explanation that an empty `initial_user` over interserver would otherwise be treated as full-access interserver mode (a fixed escalation path). Overridden bodies are tracked via `addSQLSecurityOverriddenBody` for privilege accounting.
+4. **Sealed views**: with the default `sql_security_view_isolation`, the outer query's predicates and optimizations cannot reach into a DEFINER/NONE view that hides rows (`ReadFromSealedViewStep` optimizes the body on its own); `KEY_LOOKUP` exposes only key-equality lookups; `UNSEALED` restores pre-26.10 behavior. `EXPLAIN` shows a sealed body only with `show_plan`, and `canSeeViewPlan` requires `SET_DEFINER` *plus* `CREATE_VIEW` on the view *plus* the ability to read everything the body reads — `SET_DEFINER` alone is explicitly not enough.
+5. **Materialized views**: during another user's `INSERT` into the source, each view's inner `SELECT` runs in that view's overridden context (`InsertDependenciesBuilder::createSelectInsertContext`) — a `DEFINER` MV runs as its definer; an `INVOKER` MV runs with the inserting user's rights (the inserting user needs the body's grants). Refreshable MVs build their scheduled context through the same override with `Interface::BACKGROUND`, keeping the definer identity for the remote legs.
+6. **Invoker hardening**: even for an `INVOKER` view whose body reads a table function with stored credentials, `dropInvokerFiltersIfBodyReadsWithStoredCredentials` drops the invoker's `additional_table_filters` and parallel-replica custom key — the invoker cannot make the body leak rows that only the stored credentials can read.
+7. **Dictionaries**: `SQL SECURITY` is accepted only for a ClickHouse-source dictionary *without* credentials; `INVOKER` is explicitly rejected ("its data is loaded once for all users"); the source runs its queries as the definer through the same override (`ClickHouseDictionarySource.cpp:257`). A dictionary whose source takes credentials from a named collection or points at another server is refused the clause.
+8. **SQL UDFs**: bodies are lambda expressions only (`ParserExpression` + lambda in `ParserCreateFunctionQuery`) — no table access, so no definer semantics are needed; they expand and execute with the invoker's rights. `CREATE FUNCTION` checks `CREATE_FUNCTION` (+ `DROP_FUNCTION` for `OR REPLACE`); driver-based executable UDFs are experimental, gated by the server setting (re-read live from config) and rejected under replicated UDF storage (artifact lifecycle not replicated). Executable/WASM UDFs remain config-file-defined (operator-only).
+9. **Handlers**: the definer of a SQL-defined HTTP handler is registered in `DefinerDependencies` (`setHandlerDefiners`/`addHandlerDefiner`), so a handler's `user` cannot be dropped while in use either (consolidates the T02.5 record).
+
+No finding. Posture notes: (1) `SQL SECURITY NONE` bodies run with the global context (full access) — gated by `ALLOW_SQL_SECURITY_NONE` at creation and by the sealed-view isolation at read time; (2) the definer model rests on the invariant that `CREATE VIEW` checks the creator's access to everything the body reads — verified in `InterpreterCreateQuery` (`checkAccess` of the create-select) and stated in `canSeeViewPlan`.
