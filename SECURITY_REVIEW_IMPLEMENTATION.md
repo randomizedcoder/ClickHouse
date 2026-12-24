@@ -22,6 +22,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 |---|---|---|
 | 1 | 2026-12-23 | Phase 0; WS-02 `T02.1`, `T02.3` (partial), `T02.5` (+ web-terminal/SSH interface discovery); plan correction P-1 |
 | 2 | 2026-12-23 | WS-01 `T01.1`, `T01.2`, `T01.3`, `T01.6` (partial) |
+| 3 | 2026-12-23 | WS-01 `T01.4` done; WS-07 `T07.1` spot-checks (`String`, `Array` decoders) |
 
 ---
 
@@ -29,13 +30,13 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 
 | WS | Workstream | Priority | Tasks | Done | State |
 |---|---|---|---|---|---|
-| 01 | Native TCP protocol server | P0 | 7 | 3 | `T01.6` partial; `T01.4`, `T01.5`, `T01.7` todo |
+| 01 | Native TCP protocol server | P0 | 7 | 4 | `T01.6` partial; `T01.5`, `T01.7` todo |
 | 02 | HTTP interface | P0 | 8 | 1 | `T02.1` done; `T02.3`, `T02.5` partial |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 0 | todo |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 0 | todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 0 | `T07.1` spot-checks done in session 3 |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -48,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 1 done, 4 in progress, 1 partial, 120 todo (after session 2).
+126 tasks planned; 5 done, 2 partial, 119 todo (after session 3).
 
 ### Plan corrections {#plan-corrections}
 
@@ -73,7 +74,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | `T01.1` handshake and pre-auth states | done | session 2 | — (hardened) |
 | `T01.2` post-auth query and data packet handling | done | session 2 | F-005, F-006 |
 | `T01.3` compression negotiation and codec calls | done | session 2 | — (hardened) |
-| `T01.4` `Native` block/column decoders reachable from `Data` packets | todo | — | — |
+| `T01.4` `Native` block/column decoders reachable from `Data` packets | done | session 3 | — (hardened) |
 | `T01.5` exception, cancel, and error paths | todo | — | — |
 | `T01.6` protocol revision and client-info fields | partial | session 2 | — |
 | `T01.7` TLS and `tcp_port_secure` configuration paths | todo | — | — |
@@ -120,6 +121,21 @@ Verified facts:
 - Remaining: cross-check `ClientInfo` fields consumed from the wire elsewhere (initial_user, initial_address trust) — the interserver path explicitly documents that wire `client_info` is untrusted outside secret-authenticated mode (verified, note 4 above). Marking `partial` pending the `ClientInfo::read` audit.
 
 Follow-ups: `T01.4` (`NativeReader` for `Data` packets, `receiveQueryPlan`), `T01.5` (exception/cancel paths), `T01.7` (TLS setup).
+
+### `T01.4` — `Native` block/column decoders (done, session 3)
+
+Read: `src/Formats/NativeReader.cpp` (full), `src/DataTypes/DataTypeFactory.cpp` (`getImpl`), `src/DataTypes/Serializations/SerializationString.cpp` (`deserializeBinaryImpl`, `deserializeBinaryFiltered`, bulk paths), `src/DataTypes/Serializations/SerializationArray.cpp`, `src/Core/Defines.h` (caps), `src/DataTypes/DataTypeFactory.h`.
+
+Verified facts:
+
+1. **Block dimensions are capped before any allocation**: `columns > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS` (1 000 000) and `rows > DEFAULT_NATIVE_BINARY_MAX_NUM_ROWS` (1 000 000 000) both throw `TOO_LARGE_ARRAY_SIZE` (`NativeReader::read`, verified `src/Core/Defines.h:184,193`).
+2. **No reserve-from-declared-rows**: an explicit code comment and `rows_to_reserve = min(rows, DEFAULT_INSERT_BLOCK_SIZE)` bound pre-allocation regardless of the declared row count; columns grow as data arrives. The defaults mask (`readDefaultsMask`) likewise grows only as its bytes arrive.
+3. **Attacker-chosen type names are parse-depth-capped**: a `Data` packet column carries a type string resolved through `DataTypeFactory::getImpl` → `parseQuery(..., data_type_max_parse_depth = 150/300, ...)` (`DataTypeFactory.cpp:123–136`, `DataTypeFactory.h:39–41`); nested-type recursion bombs are bounded.
+4. **Per-value string size capped at 16 GiB** (`SerializationString::MAX_STRING_SIZE`), checked **before** allocation with `TOO_LARGE_STRING_SIZE`; buffer growth is doubling (`roundUpToPowerOfTwoOrZero(max(offset, size*2))`), not from-declared-size; exception paths roll the column back to a consistent state (`data.resize_exact(offsets.back())`).
+5. **Array sizes capped** (`SerializationArray`: `format_binary_max_array_size` for value-wise, `MAX_ARRAY_SIZE = 1 GiB` for bulk path) with `TOO_LARGE_ARRAY_SIZE`; nested-column consistency restored on exception.
+6. End-of-block consistency checks: `res.rows() != rows` → `INCORRECT_DATA`; `ColumnString` size vs offsets; unknown columns rejected (unless `skip_unknown_fields`); index-mode cross-checks (`INCORRECT_INDEX`).
+
+No finding — the `Native` decoding path implements the size-cap-then-allocate discipline consistently. (`receiveQueryPlan` and the `Native`-format *file* reader share these primitives; the file path also has the same caps.) Aggregate-state deserialization (`T07.7`) remains a separate follow-up.
 
 ---
 
