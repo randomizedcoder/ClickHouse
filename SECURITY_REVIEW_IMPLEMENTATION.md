@@ -28,6 +28,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 6 | 2026-12-23 | WS-07 `T07.6` done (JSON family); `T07.9` partial (fuzzer matrix) |
 | 7 | 2026-12-23 | WS-07 `T07.2` partial (aggregate state spot-checks), `T07.3` done (codec dispatch) |
 | 8 | 2026-12-23 | WS-07 `T07.4` done (Cap'n Proto / Protobuf schemas) |
+| 9 | 2026-12-23 | WS-07 `T07.7` partial (`Values`, CSV state machines) |
 
 ---
 
@@ -41,7 +42,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 3 | `T07.1`, `T07.2`, `T07.9` partial; rest todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 3 | `T07.1`, `T07.2`, `T07.7`, `T07.9` partial; `T07.5`, `T07.8`, `T07.10` todo |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -54,7 +55,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 18 done, 8 partial, 100 todo (after session 8).
+126 tasks planned; 18 done, 9 partial, 99 todo (after session 9).
 
 ### Plan corrections {#plan-corrections}
 
@@ -348,7 +349,7 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 | `T07.4` `CapnProto`/`Protobuf` schema loading and decoding | done | session 8 | — (hardened) |
 | `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | todo | — | — |
 | `T07.6` JSON family | done | session 6 | — (no finding; one fragility note) |
-| `T07.7` CSV/TSV/Values/HiveText/text family | todo | — | — |
+| `T07.7` CSV/TSV/Values/HiveText/text family | partial | session 9 | — (open items) |
 | `T07.8` Excel/GeoJSON/DWARF/Form/Freeform | todo | — | — |
 | `T07.9` fuzzer coverage matrix and gaps | partial | session 6 | — |
 | `T07.10` format-level `max_` settings audit | todo | — | — |
@@ -414,3 +415,13 @@ Verified facts:
 5. Both schema parsers and the protobuf wire reader have dedicated fuzzers (`capnp_schema_fuzzer`, `protobuf_schema_fuzzer`, `protobuf_wire_fuzzer` — `T07.9`).
 
 No finding.
+
+### `T07.7` — CSV/TSV/Values/text family (partial, session 9)
+
+Read: `src/Processors/Formats/Impl/ValuesBlockInputFormat.cpp` (tokenization at 220–260, row parsing at 930–960), `src/IO/ReadHelpers.cpp` (`readCSVField` at 1261, `readCSVWithTwoPossibleDelimitersImpl` at 1267–1321).
+
+Verified facts:
+
+1. **`Values` rows are parsed as SQL expressions under the standard parser limits**: the format runs the real `ParserExpression` (fast literal path + slow SQL path with per-row template dedup) with `max_parser_depth` and `max_parser_backtracks` applied to the token iterator — recursion is bounded. Expression evaluation per value is the documented behavior of the format (a `VALUES` row can be an arbitrary expression, evaluated with the user's own rights — no elevation).
+2. **CSV state machine**: fields are appended as bytes arrive — there are no wire-declared sizes in CSV/TSV, so allocation is bounded by bytes actually received and by the memory tracker; quote handling (`readCSVStringInto`), delimiter handling and the two-delimiter variant (`readCSVWithTwoPossibleDelimitersImpl`, used by `HiveText`-style formats) are EOF-checked with exceptions, delimiters validated non-empty.
+3. Remaining: `readEscapedSequence` (TSV backslash escapes) and `readQuotedFieldInBracketsInto` (TSKV) deep-check; the per-format `max_` settings enumeration (`input_format_max_rows/bytes...`) belongs to `T07.10`. The whole family is covered by `format_fuzzer` instances in the nightly matrix. Status `partial`.
