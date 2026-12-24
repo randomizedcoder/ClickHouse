@@ -36,6 +36,8 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 14 | 2026-12-23 | WS-01 `T01.5` done (exception, cancel, error paths) |
 | 15 | 2026-12-23 | WS-01 `T01.7` done (TLS, `tcp_port_secure`, protocol stacks) |
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
+| 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
+| 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` continued |
 
 ---
 
@@ -44,7 +46,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | WS | Workstream | Priority | Tasks | Done | State |
 |---|---|---|---|---|---|
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
-| 02 | HTTP interface | P0 | 10 | 7 | `T02.3` partial (form/multipart remaining), `T02.5` partial (endpoint matrix), `T02.7` partial (error paths) |
+| 02 | HTTP interface | P0 | 10 | 8 | `T02.5` partial (endpoint matrix), `T02.7` partial (error paths) |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
@@ -259,7 +261,7 @@ Verified facts:
 |---|---|---|---|
 | `T02.1` header parsing limits and edge cases | done | session 1 | — (hardened; details below) |
 | `T02.2` auth header/token handling in `authenticateUserByHTTP` | done | session 5 | — (hardened) |
-| `T02.3` body/chunking/`Content-Length` semantics | partial | session 1 | F-002 |
+| `T02.3` body/chunking/`Content-Length` semantics | done | sessions 1, 17 | F-002, F-009 |
 | `T02.4` parameter and URL parsing, smuggling vectors | done | sessions 1, 5 | — (hardened) |
 | `T02.5` endpoint inventory and per-endpoint auth matrix | partial | session 1 | F-001, F-004 |
 | `T02.6` CORS and response header injection | done | session 5 | — (hardened) |
@@ -283,7 +285,7 @@ Verified facts:
 
 No finding: this component is hardened; nothing to report beyond the observation that an operator raising `http_max_request_header_size` re-opens the pre-auth memory surface (documented behavior).
 
-### `T02.3` — Body/chunking (partial, session 1)
+### `T02.3` — Body/chunking (done, sessions 1 + 17)
 
 Read: `src/IO/HTTPChunkedReadBuffer.cpp` (full), `HTTPServerRequest.cpp` body-stream setup, `HTTPHandler::handleRequest` ordering.
 
@@ -293,7 +295,14 @@ Read: `src/IO/HTTPChunkedReadBuffer.cpp` (full), `HTTPServerRequest.cpp` body-st
 4. Bare-LF chunk headers are rejected explicitly (`skipChunkExtension`) — deliberate anti-smuggling note about a fronting proxy reading the line differently.
 5. `Expect: 100-continue` is deferred until the handler first reads the body (`shouldDeferHTTP100Continue`); when not deferred, `sendContinue()` may fire before auth (protocol-legal); the server then discards the body on auth failure. Informational only.
 
-Remaining for `T02.3`: verify `LimitReadBuffer` `read_no_less` behavior on truncated `Content-Length` bodies (exception vs EOF handling), and multipart parsing limits (`T02.4` adjacent).
+Completion (session 17): both open items closed. Read: `src/IO/LimitReadBuffer.cpp` (full), `src/Server/HTTP/HTTPServerRequest.cpp:93–130`, `src/Server/HTTP/ReadHeaders.cpp` (`checkBodyFraming` re-verified), `src/Server/HTTP/HTMLForm.cpp` (`load` 84–121, `readQuery` 129–188, `readMultipart` 190–254, `MultipartReadBuffer` 257–358), `src/Core/ExternalTable.cpp:211–305`, `src/Core/Settings.cpp:5673`, `src/Server/TCPServer.cpp:232–247`, `src/Common/ThreadStatus.cpp:168–177`, `src/Server/HTTPHandler.cpp` (context creation 507–515 vs multipart load 2083, 2267–2270).
+
+6. **Truncated `Content-Length` bodies — explicit exception, never a silent short read.** `HTTPServerRequest.cpp:108–112` wraps the body in `LimitReadBuffer` with `read_no_less = read_no_more = content_length` and no `expect_eof` (“`Content-Length` already defines where the body ends, and with keep-alive the socket legitimately holds the bytes of the next request”). A short body (EOF before `content_length` bytes) ends in `CANNOT_READ_ALL_DATA` — “Unexpected EOF, got N of M bytes” (`LimitReadBuffer.cpp:36`). The preceding comment (`HTTPServerRequest.cpp:93–99`) documents the deduplication rationale: a partial INSERT that happens to parse as valid TSV at EOF could be retried as the same increment id. `checkBodyFraming` re-verified end-to-end: single decimal `Content-Length` only, `CL`+`TE` together rejected, non-chunked `Transfer-Encoding` rejected, chunked in HTTP/1.0 rejected (consistent with `T02.1`/`T02.4`).
+7. **Multipart parsing limits — capped at the consumer, uncapped underneath (F-009).** `load` requires a non-empty client-supplied `boundary` (`BAD_ARGUMENTS`, `HTMLForm.cpp:107–110`; the comment explains that without it “every line starting with `--` would be taken for a boundary line”); a body whose lines contain no boundary at all is rejected (“No boundary line found”, 198–199). Part headers go through the shared `readHeaders` (208) with the same caps as request headers (1000 fields / 4 KiB names / 128 KiB values / 10 MiB total); form field count is re-capped (205). The no-filename value branch caps accumulation per character at `max_field_value_size` (230–236; the `>` comparison lets the value reach the cap + 1 byte before throwing — cosmetic; the query-string variant at 164–168 is exact). Filename parts (external tables) are capped cumulatively by `http_max_multipart_form_data_size` (per-user setting, default 1 GiB, `Settings.cpp:5673`) via `LimitReadBuffer` with `expect_eof = true` and cumulative `form_data_bytes_read` accounting (`ExternalTable.cpp:218–227, 304`); setting it to `0` disables the wrapper. Schema confusion between successive parts is explicitly handled (`isCompatibleHeader` with the documented type-confusion rationale, `ExternalTable.cpp:279`). Truncated-multipart defense: a “fake” EOF (connection dropped mid-part) without the closing boundary throws `CANNOT_READ_ALL_DATA` (“did not find the last boundary”, 251–253) — the multipart analog of item 6.
+
+   Recorded as F-009 (Low, CWE-770): all those caps are enforced by the *consumers* of `MultipartReadBuffer`, but `nextImpl` first accumulates each line — part-header lines, part-data lines, and boundary-scan lines alike — into a `std::string` via `readLine`, with no length cap (289–318; whole line read at 341, exposed via `BufferBase::set` at 354). A single line longer than any cap is fully accumulated before the consumer throws. On `Content-Length` bodies the line is bounded by the body length; on chunked or lengthless-EOF bodies (the no-`CL`/no-`TE` case that `HTTPServerRequest.cpp:115–121` only logs, frequency-limited) the only bounds are the bytes actually sent and the connection thread's memory tracker: the per-connection `ThreadStatus` tracker parented to `total_memory_tracker` (`TCPServer.cpp:237`, `ThreadStatus.cpp:174–177`). No user-level memory limit is attached on the HTTP connection thread during `params.load`: it runs after `makeQueryContext` (`HTTPHandler.cpp:507/515 → 2083`), but neither `HTTPHandler.cpp` nor `Session::makeQueryContext` contains `MemoryTracker` wiring; user-level tracking starts with query execution. Auth-gated (post-`authenticateUser`); each occurrence requires actually sending the line bytes. Same CWE-770 family as F-002, but text-driven accumulation as bytes arrive, not a declared-size pre-allocation; a `max_line_size` bound inside `readLine` (or capping the accumulation at `max_request_header_size`) would close it.
+
+`T02.3` done: items 1–5 (session 1) + 6–7 (session 17).
 
 ### `T02.5` — Endpoint inventory (partial, session 1)
 
