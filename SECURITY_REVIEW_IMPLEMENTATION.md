@@ -27,6 +27,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 5 | 2026-12-23 | WS-02 `T02.2`, `T02.4`, `T02.6`, `T02.8`, `T02.9` done; `T02.7` partial |
 | 6 | 2026-12-23 | WS-07 `T07.6` done (JSON family); `T07.9` partial (fuzzer matrix) |
 | 7 | 2026-12-23 | WS-07 `T07.2` partial (aggregate state spot-checks), `T07.3` done (codec dispatch) |
+| 8 | 2026-12-23 | WS-07 `T07.4` done (Cap'n Proto / Protobuf schemas) |
 
 ---
 
@@ -40,7 +41,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 2 | `T07.1`, `T07.2`, `T07.9` partial; `T07.3` done; rest todo |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 3 | `T07.1`, `T07.2`, `T07.9` partial; rest todo |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -53,7 +54,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 17 done, 8 partial, 101 todo (after session 7).
+126 tasks planned; 18 done, 8 partial, 100 todo (after session 8).
 
 ### Plan corrections {#plan-corrections}
 
@@ -344,7 +345,7 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 | `T07.1` `Native` column encoders/decoders audit | partial | session 3 | — (hardened; `String`/`Array` verified) |
 | `T07.2` aggregate state deserialization | partial | session 7 | — (spot-checks clean) |
 | `T07.3` compression codec dispatch and parameters | done | sessions 3, 7 | — (hardened) |
-| `T07.4` `CapnProto`/`Protobuf` schema loading and decoding | todo | — | — |
+| `T07.4` `CapnProto`/`Protobuf` schema loading and decoding | done | session 8 | — (hardened) |
 | `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | todo | — | — |
 | `T07.6` JSON family | done | session 6 | — (no finding; one fragility note) |
 | `T07.7` CSV/TSV/Values/HiveText/text family | todo | — | — |
@@ -397,5 +398,19 @@ Verified facts:
 1. **The wire carries only a method byte**: `CompressionCodecFactory::get(uint8_t byte_code)` maps the 1-byte family code to a registered codec, `UNKNOWN_CODEC` otherwise; the header comment is explicit — "Get codec by method byte (no params available)". Codec *parameters* (e.g. `Delta(2)` levels) live in column DDL, not in compressed blocks, so a data sender cannot pick parameters.
 2. **Experimental codecs are gated on the receive path**: `checkMethodByteIsNotGated` rejects codec families whose `enable_<family>_codec` setting is not enabled when data is received "from a client or another server" (`refuse_gated_codecs` in `readCompressedData`, session 3), with an opt-in `allow_experimental_codecs_in_received_data` escape hatch. This limits the decompression attack surface to codecs enabled by the operator.
 3. Compressed/decompressed sizes are hard-capped (512 MiB / 256 MiB, session 3) and buffers grow with arriving bytes; every codec family has a dedicated decompress fuzzer plus the dispatch-level `codec_by_method_fuzzer` (`T07.9`).
+
+No finding.
+
+### `T07.4` — `CapnProto`/`Protobuf` schema loading and decoding (done, session 8)
+
+Read: `src/Formats/CapnProtoSchema.cpp` (`appendCapnProtoTypeName` — depth-capped name construction, `checkStackSize`), `src/Formats/CapnProtoSchemaCompiler.cpp` (own schema interpreter — `compile`, `resolvePath`, `tryLoadFile`, `checkNames`/`checkSchemaStackSize`, `max_schema_nesting_depth` at lines 501–812), `src/Formats/FormatSchemaInfo.cpp` (`processSchemaFile` — server-side path policy, `verifySchemaFileName`), `src/Formats/FormatSchemaInfo.h` (cache, `format_schema_source`), `src/Formats/ProtobufSchemas.cpp` (`ImporterWithSourceTree` — protobuf library `DiskSourceTree` mapped to the schema directory), `src/Formats/ProtobufReader.cpp` (`readFieldNumber`, `readString`, `readStringAndAppend`).
+
+Verified facts:
+
+1. **Schema path policy (server)**: absolute paths in `format_schema` are prohibited (`BAD_ARGUMENTS`); relative paths that escape `format_schema_path` are rejected via `pathStartsWith` (`processSchemaFile`, `FormatSchemaInfo.cpp`). `clickhouse-local` (non-server) is exempt — appropriate for a local tool. `format_schema_source` executes the schema-providing query in the user's own context (no elevation), with content stored under a hash-named `__cache__` bounded by `format_schema_cache_max_entries`.
+2. **Cap'n Proto schema interpreter is path-traversal-contained**: `resolvePath` lexically normalizes components (empty and `.` skipped, `..` pops; popping past the accumulated stack fails the resolution), and the result is always joined to `schema_directory` — an `import "../../x.capnp"` cannot escape the schema root; escaping would require a symlink inside the operator-controlled directory. Recursion is guarded (`checkSchemaStackSize` on every nested `addNode`/`checkNames`), type nesting is capped (`max_schema_nesting_depth`), and type-name construction is size-capped (`max_type_name_size = 1000`, stopping mid-name) with an explicit comment about recursive generic types.
+3. **Protobuf schemas** go through the protobuf library's own `DiskSourceTree` mapped to the schema directory (two roots: the schema dir and the bundled `google/protobuf` includes); parse errors are converted to ClickHouse exceptions with position info. (The library's own import handling is thus constrained to the same roots.)
+4. **`ProtobufReader` wire walking**: wire types are validated (0–5, else `throwUnknownFormat`), field-number keys are 32-bit-checked, `LENGTH_DELIMITED` lengths are bounded by `addLengthToCursor` against the enclosing field/message end (an attacker-declared length cannot overrun its container), strings grow in bounded chunks as bytes arrive (`max_string_chunk_size`), unknown fields are consumed within their framing, and the deprecated `GROUP_START`/`GROUP_END` pairing is validated (`current_message_end` tracking).
+5. Both schema parsers and the protobuf wire reader have dedicated fuzzers (`capnp_schema_fuzzer`, `protobuf_schema_fuzzer`, `protobuf_wire_fuzzer` — `T07.9`).
 
 No finding.
