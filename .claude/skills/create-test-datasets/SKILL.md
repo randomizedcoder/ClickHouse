@@ -1,7 +1,7 @@
 ---
 name: create-test-datasets
 description: Create test datasets (hits, visits, tpcds, tpch) from standard scripts. Ensures the server is running first.
-argument-hint: [hits] [visits] [tpcds] [tpch]
+argument-hint: "[hits] [visits] [tpcds] [tpch]"
 disable-model-invocation: false
 allowed-tools: Bash(clickhouse-client:*), Bash(clickhouse:*), Bash(pgrep:*), Bash(ls:*), Bash(cat:*), Bash(bash:*), Read, Glob, Grep, AskUserQuestion
 ---
