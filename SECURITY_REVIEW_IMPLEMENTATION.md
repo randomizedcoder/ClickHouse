@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse; `T05.5` row policies |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse; `T05.5` row policies; `T05.6` quotas and settings profiles |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 5 | `T05.1`–`T05.5` done, 3 todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 6 | `T05.1`–`T05.6` done, 2 todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 37 done, 7 partial, 82 todo (after session 19).
+126 tasks planned; 38 done, 7 partial, 81 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -732,7 +732,7 @@ No finding. Posture notes: (3) method-count amplification is operator-controlled
 | `T05.3` definer semantics for views/UDFs | done | session 19 | — (2 posture notes) |
 | `T05.4` named collections and engine-credential reuse | done | session 19 | — |
 | `T05.5` row policies | done | session 19 | — (2 posture notes) |
-| `T05.6` quotas and settings profiles | todo | | |
+| `T05.6` quotas and settings profiles | done | session 19 | — |
 | `T05.7` access-entity persistence and `DiskAccessStorage` | todo | | |
 | `T05.8` settings that bypass authorization | todo | | |
 
@@ -828,3 +828,20 @@ Verified:
 9. **Distributed queries**: the row policies of the *initial* user are forwarded and checked on every node; a node that cannot resolve a forwarded role denies reads (`unknown_current_roles_of_initial_user` / `failed_to_find_row_policies_of_initial_user` in `ContextAccess`).
 
 No finding. Posture notes: (4) the default `users_without_row_policies_can_read_rows=true`; (5) the SQL-vs-`users.xml` compatibility default.
+
+### `T05.6` — Quotas and settings profiles (done, session 19)
+
+Read: `src/Access/EnabledQuota.h`/`.cpp` (`used*`/`usedForQuery`/profile-event accounting 43–140, `checkExceeded*` 127–250, `usedForQuery` 505+), `src/Access/Common/QuotaDefs.h` (in full — the `QuotaType` list and key kinds), `src/Interpreters/executeQuery.cpp` (query-start charging 908–925, end-of-query charging 1369–1544, `usedQuotaProfileEvents` 895–906), `src/Access/SettingsConstraints.cpp` (in the relevant parts: `set` 135–155, the alias-resolution fix 741–760, `checkImpl` 676–735, `getChecker` 907–950, `isAlwaysChangeableInReadonly` 79–114, `SETTINGS_SOURCE_RESTRICTIONS` 57–59, `checkRemovedSettings`), `src/Common/SettingConstraintWritability.h` (in full), `src/Interpreters/Context.cpp` (`checkSettingsConstraints` 4378–4430), `src/Interpreters/InterpreterSetQuery.cpp` (91–131), `src/Access/AccessControl.cpp` (`isSettingNameAllowed` 134–145, `setValuesFromConfig` password-complexity and improvement defaults 355–395).
+
+Verified:
+
+1. **Quota enforcement points**: charged at query *start* (QUERIES, the query kind, an ERRORS check, profile-event limits, per-normalized-hash limits — `chargeQueryStartAgainstQuota`) and at *end* (query time, read/written rows/bytes, result rows, errors, profile events — with `check_exceeded=false` by design: the query has done its work, so it finishes and the exhausted quota rejects the *following* ones). All counters use overflow-saturating arithmetic (`common::addOverflow`, `addSaturating`) and are accounted before any is checked. Keying: per user, per forwarded IP, per client address, per `quota_key`, per normalized query hash; the quota key cannot come from both an HTTP header and a parameter (`BAD_ARGUMENTS`). The authentication quota (`FAILED_SEQUENTIAL_AUTHENTICATIONS`) was verified in `T04.7`.
+2. **Settings constraints model**: `WRITABLE` (changeable in `readonly=0`/`2`), `CONST` (immutable), `CHANGEABLE_IN_READONLY`; with the default `settings_constraints_replace_previous=false`, profile constraints *merge* by keeping the tightest bound, and a `READONLY` constraint cannot be widened back to writable; `checkRemovedSettings` refuses to drop a constraint on a setting a profile edit no longer names.
+3. **Readonly interplay** (the escalation question): with `readonly > 1` the `readonly` setting itself cannot be modified; with `readonly == 1` only `CHANGEABLE_IN_READONLY` settings and the hard-coded carve-out (`isAlwaysChangeableInReadonly`: HTTP routing/session/output-shaping settings — `database`, `default_format`, `format`, `compression`, `limit`, `offset`, ... — with an in-code backward-compatibility rationale) can change; with `allow_ddl=0` the `allow_ddl` setting cannot be enabled. A user can therefore only *lower* their own privileges with `SET`. The session-level `readonly`/`allow_ddl`/`allow_introspection_functions` enforced in `ContextAccess` (`T05.2`) are cached copies of these constrained settings.
+4. **Alias bypass fixed**: constraints are looked up by the canonical name after `resolveName` (the `MergeTreeSettings` overload documents the fix: "a user can bypass a constraint declared on the canonical setting name by writing to an alias"); `merge_tree_`-prefixed names get the same resolution in `getChecker`.
+5. **Source restrictions**: `max_sessions_for_user` is `PROFILE`-source-only (a query cannot change it); the external HTTP authenticator's settings are applied with `checkSettingsConstraints(SettingSource::QUERY)` (`T04.4`), so an auth server cannot raise privileges either.
+6. **Custom settings**: unknown names are rejected (`checkSettingNameIsAllowed`) unless they carry one of the configured `custom_settings_prefixes`.
+7. **Feature tiers**: with `allow_feature_tier` restrictions, changes to EXPERIMENTAL/PRIVATE_PREVIEW/BETA settings are refused (`READONLY`) — enforced through the `Checker` even for trusted config-defined actors.
+8. **Profiles**: `SET profile` switches profiles but goes through `checkSettingsConstraints` with the *current* constraints (the new profile's constraints cannot widen what the current ones forbid); `enforceConstraintsAlongProfileChanges` segments a statement's changes around `profile` changes so the right constraint set checks each segment; resets to default are checked against the value the reset lands on (`checkSettingsConstraintsForSettingsReset`, including under `compatibility` where a reset lands on an older version's value).
+
+No finding. The quota counters are fail-close (saturating arithmetic, account-then-check), and the settings-constraint model closes the `SET`-based privilege-escalation paths (readonly, allow_ddl, alias names, profile switching, custom names, source restrictions).
