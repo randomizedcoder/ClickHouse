@@ -33,6 +33,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 11 | 2026-12-23 | WS-07 `T07.10` done (format-level `max_` settings audit) |
 | 12 | 2026-12-23 | WS-07 `T07.8` done (Excel/GeoJSON/DWARF/Form/Freeform), 2 hardening nits |
 | 13 | 2026-12-23 | WS-07 `T07.7` completed (TSV escapes, TSKV/Quoted bracket fields) |
+| 14 | 2026-12-23 | WS-01 `T01.5` done (exception, cancel, error paths) |
 
 ---
 
@@ -40,7 +41,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 
 | WS | Workstream | Priority | Tasks | Done | State |
 |---|---|---|---|---|---|
-| 01 | Native TCP protocol server | P0 | 7 | 4 | `T01.6` partial; `T01.5`, `T01.7` todo |
+| 01 | Native TCP protocol server | P0 | 7 | 5 | `T01.6` partial; `T01.7` todo |
 | 02 | HTTP interface | P0 | 10 | 7 | `T02.3` partial (form/multipart remaining), `T02.5` partial (endpoint matrix), `T02.7` partial (error paths) |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
@@ -59,7 +60,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 22 done, 8 partial, 96 todo (after session 13).
+126 tasks planned; 23 done, 8 partial, 95 todo (after session 14).
 
 ### Plan corrections {#plan-corrections}
 
@@ -85,7 +86,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | `T01.2` post-auth query and data packet handling | done | session 2 | F-005, F-006 |
 | `T01.3` compression negotiation and codec calls | done | session 2 | — (hardened) |
 | `T01.4` `Native` block/column decoders reachable from `Data` packets | done | session 3 | — (hardened) |
-| `T01.5` exception, cancel, and error paths | todo | — | — |
+| `T01.5` exception, cancel, and error paths | done | session 14 | — (hardened, attack-aware comments) |
 | `T01.6` protocol revision and client-info fields | partial | session 2 | — |
 | `T01.7` TLS and `tcp_port_secure` configuration paths | todo | — | — |
 
@@ -131,6 +132,21 @@ Verified facts:
 - Remaining: cross-check `ClientInfo` fields consumed from the wire elsewhere (initial_user, initial_address trust) — the interserver path explicitly documents that wire `client_info` is untrusted outside secret-authenticated mode (verified, note 4 above). Marking `partial` pending the `ClientInfo::read` audit.
 
 Follow-ups: `T01.4` (`NativeReader` for `Data` packets, `receiveQueryPlan`), `T01.5` (exception/cancel paths), `T01.7` (TLS setup).
+
+### `T01.5` — Exception, cancel, and error paths (done, session 14)
+
+Read: `src/Server/TCPHandler.cpp` — `runImpl` (361–1322), `throwUnexpectedPacket` (224–231), `cancelExecutorOnException` (285–298), `receivePacketsExpectCancel` (934–990), `processCancel` (3370–3385), `killQueryIfStoppedByClient` (3386–3402), the per-query exception handler (1142–1318), the `fatal_error_callback` weak-capture (630–657).
+
+Verified facts:
+
+1. **Unexpected packets are rejected without reading the payload** (`throwUnexpectedPacket`, 224–231) — explicitly reasoned in a comment: deserializing a `Data` packet's contents (types, serializations, aggregate states) would expose a large code surface to an unauthenticated interserver peer; the connection is not reused for that error code.
+2. **Interserver exception discipline** (`receiveHello` handler 496–521, query-loop handler 1156–1195): an exception while `is_interserver_mode && !is_interserver_authenticated` closes the connection *without* serializing error details (which would disclose whether the cluster exists); handshake-time `AUTHENTICATION_FAILED` throws without detail, recorded only in `session_log`. `throwUnexpectedPacket` keeps a mid-packet input from being skipped as if it were a packet boundary.
+3. **Half-read packet safety** (1196–1204): an exception before `query_context` exists means the input buffer is in an unknown state — the exception is sent and the connection closed; trailing `Data` packets are skipped only from a packet boundary and never after `UNEXPECTED_PACKET_FROM_CLIENT` (1286–1299).
+4. **Client cancel paths**: `processCancel` either switches to partial-result mode (`stop_read_return_partial_result`, guarded by `TurnOffBoolSettingTemporary` for the initiator-side setting flip) or throws `QUERY_WAS_CANCELLED_BY_CLIENT`, which suppresses the client-facing exception in favor of `EndOfStream` (1262–1266) and calls `io.onException(false)` (1154–1157). `cancelExecutorOnException` (285–298) preserves the original exception over `QUERY_WAS_CANCELLED` (the cancel executor's own exception is logged, not propagated).
+5. **Race handling**: `receivePacketsExpectCancel`'s catch marks the query stopped so pipeline workers waiting on `callback_mutex` observe the cancellation via `checkIfQueryCanceled` instead of reading a canceled `ReadBuffer` (documented race fix); the `fatal_error_callback` captures `protocol version`, `out`, `query_state`, and the mutex as value/`weak_ptr` so a callback after `TCPHandler` destruction is a no-op (comment documents the invariant). Output state is always under `callback_mutex` (logs/exception/end-of-stream/cancelOut paths at 1214–1295).
+6. **Output-failure containment**: failures to send logs or the exception call `cancelOut` (auto-cancels the output) and close; `MEMORY_LIMIT_EXCEEDED` during log send is tolerated so the original exception still reaches the client.
+
+No finding — these paths show deliberate, comment-documented threat reasoning (payload non-deserialization for unauthenticated peers, non-reuse of half-packet connections, weak-capture lifetime discipline).
 
 ### `T01.4` — `Native` block/column decoders (done, session 3)
 
