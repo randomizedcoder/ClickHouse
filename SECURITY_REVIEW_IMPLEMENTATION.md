@@ -38,6 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
+| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons |
 
 ---
 
@@ -48,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
-| 04 | Authentication and session management | P1 | 7 | 0 | todo |
+| 04 | Authentication and session management | P1 | 7 | 1 | `T04.1` done, 6 todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
@@ -64,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 25 done, 7 partial, 94 todo (after session 16).
+126 tasks planned; 26 done, 7 partial, 93 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -585,3 +586,37 @@ Verified facts:
 5. **Freeform**: the regex-per-position search is step-capped (`input_format_freeform_max_search_steps`, default 4 096, throws past it) — the only format whose parse loop is inherently unbounded otherwise.
 
 No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
+
+---
+
+## WS-04 — Authentication and session management {#ws-04-record}
+
+| Task | Status | Evidence | Findings |
+|---|---|---|---|
+| `T04.1` local password schemes and nonce exchange | done | session 19 | — (2 posture notes) |
+| `T04.2` LDAP configuration handling and filter construction | todo | | |
+| `T04.3` Kerberos `GSSAcceptor` | todo | | |
+| `T04.4` external HTTP authenticator (`HTTPAuthClient`) | todo | | |
+| `T04.5` HTTP auth on the HTTP interface and JWT | todo | | |
+| `T04.6` HTTP credentials cache and URL-engine auth forwarding | todo | | |
+| `T04.7` unauthenticated request cost and enumeration | todo | | |
+
+### `T04.1` — Local password schemes and nonce exchange (done, session 19)
+
+Read: `src/Access/Authentication.cpp` (547 lines, in full), `src/Access/AuthenticationData.cpp` (salt/hash storage, `Util` hash helpers, `setPassword*`/`setSalt`, bcrypt governance), `src/Access/AuthenticationData.h` (`Digest` = `std::vector<uint8_t, NoDumpAllocator>`), `src/Common/StringUtils.h` (`constantTimeEquals` 285–312), `src/Access/Common/OneTimePassword.cpp` (TOTP, 225–253), `src/Access/OneTimePasswordUsageTracker.cpp`, `src/Access/Credentials.cpp`, `src/Access/IAccessStorage.cpp` (`authenticateImpl` 660–800), `src/Access/AccessControl.cpp` (`setBcryptWorkfactor`/`setMaxBcryptWorkfactor` 1178–1195), `src/Access/fuzzers/password_check_fuzzer.cpp`, `src/Server/TCPHandler.cpp` (`receiveHello` 2310–2540, `sendHello` 2542+, interserver auth 2887–2943), `src/Client/Connection.cpp` (595–630).
+
+Verified:
+
+1. **Scheme storage** (`AuthenticationData`): `PLAINTEXT_PASSWORD` stores the raw bytes (`stringToDigest` is a plain copy — no truncation or zero-padding at any length); `SHA256_PASSWORD` requires exactly 32 bytes (validated); `SCRAM_SHA256_PASSWORD` stores PBKDF2-HMAC-SHA256(password, base64-decoded salt, 4 096 iterations); `DOUBLE_SHA1_PASSWORD` requires 20 bytes; `BCRYPT_PASSWORD` requires 59/60 bytes or the legacy zero-padded 64-byte form, validated with `Bcrypt::isValidHash`, and its embedded work factor is checked against `max_bcrypt_workfactor` at creation; `NO_PASSWORD`, `LDAP`, `KERBEROS`, `SSL_CERTIFICATE`, `SSH_KEY`, `HTTP`, `JWT`, `NO_AUTHENTICATION` store no password (attempts to set one throw `LOGICAL_ERROR`). `getPassword()` returns bytes only for `PLAINTEXT_PASSWORD`, and `Digest` uses `NoDumpAllocator` so hashes never appear in dumps. `setSalt` accepts any length for `SHA256_PASSWORD`/`SCRAM_SHA256_PASSWORD` — the salt is only ever fed to fixed-crypto (SHA256 concat / PBKDF2), so no memory-safety concern.
+2. **Native TCP exchange — there is no password scrambling in the modern native protocol**: the client sends `user` + the password in plaintext (`Connection.cpp:608–624`), confidentiality relies on TLS (`tcp_port_secure`), and the server hashes it server-side. This is the documented design; `DBMS_SALT_LENGTH` from the plan no longer exists. The handshake instead has three marked flows: (a) **interserver** — `user == interserver marker` + empty password, requires an SSL build, a protocol revision ≥ `DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2`, a configured cluster with a non-empty `<secret>` (unknown cluster and missing secret are indistinguishable to the unauthenticated peer), then an HMAC over `salt || nonce || query || query_id`; the server `nonce` is a `thread_local_rng` `UInt64` and the client supplies the salt (T11.1 covers the trust model); (b) **SSH key** — `ssh:` user marker + empty password → a 32-byte `RAND_bytes` challenge, signature over a canonical string (revision + default database + username + challenge), signature read capped; (c) **JWT** marker (T04.5). TLS peer-certificate authentication runs first and falls back to password only on `AUTHENTICATION_FAILED`.
+3. **Empty user name** → `default_session_user` substitution; the `user_substituted_by_default` flag guarantees such a connection can never be treated as interserver/SSH-marked even if the configured default session user is (mis)set to a marker value; a configured-to-be-empty default rejects the connection with a `session_log` failure entry. `users_to_ignore_early_memory_limit_check` controls a pre-auth memory check.
+4. **Constant-time comparisons**: `constantTimeEquals` is a `volatile`-read XOR-accumulating loop — position-independent runtime for equal lengths, with the length treated as public (documented, `CRYPTO_memcmp` semantics). Used for the plaintext-password check and for TOTP codes. Digest comparisons (`SHA256_PASSWORD`, `SCRAM_SHA256_PASSWORD`, `DOUBLE_SHA1_PASSWORD` local checks, the MySQL native41 check, and the SCRAM client-proof check) use `operator==`/early-exit loops — memcmp-style, early-exit on first mismatch. Exploiting the timing would require preimages of the stored digests matching a growing prefix (2^(8k) work per recovered byte), and even full recovery of a stored digest does not produce a valid login (the schemes are one-way). Recorded as a hardening inconsistency (the codebase's own `constantTimeEquals` is not applied uniformly), not a finding.
+5. **MySQL native41 compat** (`checkPasswordDoubleSHA1MySQL`): all sizes fixed and checked up front (20/21-byte scramble with the 21st byte `0`, 20-byte response, 20-byte stored hash); standard MySQL semantics.
+6. **Server-side SCRAM-SHA-256 exists** (`checkScramSHA256Authentication`, `computeScramSHA256ClientProof` in `Authentication.cpp` — the plan's question "server-side SCRAM verifier?" is resolved): the server recomputes the client proof from the stored PBKDF2 salted password; only `SCRAM_SHA256_PASSWORD` users are eligible (other methods have an empty hash, which must not abort the method loop — explicit comment), and OTP users are rejected so the proof cannot skip the second factor.
+7. **One-time password flow**: `password+123456`-style splitting only on the exact shape (trailing `num_digits` numeric, `+` separator, length > num_digits); `NeedSecondFactor` is decided *before* the primary credential is touched (same response and timing for right/wrong passwords — explicit comment); both factors are always evaluated (no timing oracle for which one failed); `consumeOneTimePassword` runs only after the whole authentication succeeds, so failed attempts cannot burn codes; the usage tracker consumes per time step (Keeper-backed, window ±1 step); TOTP verification is constant-time with no early return on the matching window. LDAP/HTTP methods cannot carry an OTP (rejected up front); MySQL native41 and SCRAM proofs cannot carry one either (rejected, forcing the plugin paths that transmit the actual password+OTP).
+8. **Multi-method resolution** (`IAccessStorage::authenticateImpl`): first match wins, but with fail-close ambiguity handling — the session grants are the intersection of the grants of **all** locally-verifiable methods that accept the same credential, and `VALID UNTIL` is the earliest of all such methods (an already-expired shadowing method rejects the login); externally-verified methods (`LDAP`/`KERBEROS`/`HTTP`/`JWT`) are excluded from the intersection probe so authentication never performs extra external requests with the same credential (lockout side effects; `GRANTS` on such methods are rejected at creation, so nothing is lost); methods disabled by `allow_no_password`/`allow_plaintext_password` are skipped identically in both loops. A user altered mid-MySQL-handshake is re-checked against the current snapshot (`mysqlNative41CannotVerify`) — a method that Native41 cannot enforce rejects instead of silently dropping out.
+9. **bcrypt governance**: the work factor for hashing comes from server config (`bcrypt_workfactor`, default 12, clamped [4, 31]); `max_bcrypt_workfactor` (default 16, itself validated [4, 31]) caps both config and hashes supplied via SQL at creation time; legacy higher-cost hashes still load (`validate=false`). `checkPasswordBcrypt` caches SHA256(password)+hash → bool (LRU, 1 024 entries) — no plaintext stored, no cross-user leakage (hash is in the key), bounded cache-filling. A legacy invalid stored hash throws `AUTHENTICATION_FAILED` (fail-close, same error code as a wrong password).
+10. **`AlwaysAllowCredentials` production points** (all trusted-channel): interserver-after-HMAC (`TCPHandler.cpp:2940`, as the propagated `initial_user`), `handler.user`/`metrics` config-defined endpoints (T02.5), and the LDAP external-auth success path. In `authenticateImpl` they never pick up a method's `GRANTS`/`VALID UNTIL` (cleared, with the type preserved for logging).
+11. **Fuzzing**: `password_check_fuzzer` (in the nightly set, `T07.9`) is an oracle fuzzer over exactly these paths — bcrypt round-trip/zero-byte/72-byte-truncation semantics, stored-hash validation, and TOTP against an independent RFC 4226/6238 reference implementation.
+
+**Posture notes (not findings):** (a) the native protocol transmits passwords in the clear without TLS — documented design, operator-visibility question only; (b) the memcmp-style digest comparisons of point 4 are a hardening inconsistency with `constantTimeEquals`; (c) interserver mode trusts the peer's `initial_user` over the HMAC-authenticated channel (cluster trust model, `T11.1`).
