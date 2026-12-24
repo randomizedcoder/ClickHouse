@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction |
+| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note) |
 
 ---
 
@@ -49,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
-| 04 | Authentication and session management | P1 | 7 | 2 | `T04.1`, `T04.2` done, 5 todo |
+| 04 | Authentication and session management | P1 | 7 | 3 | `T04.1`–`T04.3` done, 4 todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 27 done, 7 partial, 92 todo (after session 19).
+126 tasks planned; 28 done, 7 partial, 91 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -595,7 +595,7 @@ No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
 |---|---|---|---|
 | `T04.1` local password schemes and nonce exchange | done | session 19 | — (2 posture notes) |
 | `T04.2` LDAP configuration handling and filter construction | done | session 19 | — |
-| `T04.3` Kerberos `GSSAcceptor` | todo | | |
+| `T04.3` Kerberos `GSSAcceptor` | done | session 19 | — (3 posture notes) |
 | `T04.4` external HTTP authenticator (`HTTPAuthClient`) | todo | | |
 | `T04.5` HTTP auth on the HTTP interface and JWT | todo | | |
 | `T04.6` HTTP credentials cache and URL-engine auth forwarding | todo | | |
@@ -638,3 +638,21 @@ Verified:
 9. **Concurrency**: a single process-wide `ldap_global_mutex` serializes all libldap calls (the library is not thread-safe) — concurrent LDAP authentications queue behind each other's network timeouts (operation timeout default 40 s, search 20 s). Availability posture note, bounded by config.
 
 No finding. Posture notes: (6) revocation lag under `verification_cooldown` (operator opt-in, default off); (9) global-mutex serialization.
+
+### `T04.3` — Kerberos `GSSAcceptor` (done, session 19)
+
+Read: `src/Access/GSSAcceptor.cpp` (467 lines, in full), `src/Access/GSSAcceptor.h`, `src/Access/ExternalAuthenticators.cpp` (`checkKerberosCredentials` 525–538, `getKerberosParams`), `src/Server/HTTP/authenticateUserByHTTP.cpp` (full flow 1–460, the SPNEGO path 263–282, 345–370, the `Require` catch blocks 410–436), `src/Access/Authentication.h` (`Require<>` 72–99), `src/Interpreters/Context.cpp` (`makeGSSAcceptorContext`), `docs/concepts/features/security/external-authenticators/kerberos.mdx`; history: commit `d4c1faad3b4` (2024-06-13) which removed the `Require<>` throw sites.
+
+Verified:
+
+1. **Acceptor state machine** (`processToken`): runs under a process-wide `gss_global_mutex` (the GSS-API is not thread-safe); fail-close — *any* exception sets the sticky `is_failed` flag (subsequent `checkKerberosCredentials` returns false) and destroys the context; `GSS_S_CONTINUE_NEEDED` keeps the context for the multi-leg SPNEGO exchange (the credentials object is preserved across HTTP requests via `request_credentials`, so the exchange is per-session).
+2. **Completion validation**: when `GSS_S_COMPLETE` — the mechanism is strict-matched against the configured `params.mechanism` (if set); anonymous initiators are rejected (`GSS_C_ANON_FLAG`); both the initiator name and the realm must be non-empty; the realm must match the configured `params.realm` if set; and the GSS context handle is destroyed immediately after completion (no context is retained — ClickHouse never uses GSS wrap/unwrap after the handshake, so there is no message-protection assumption to break).
+3. **Realm cross-check at login**: `checkKerberosCredentials` requires Kerberos enabled in server config, a ready non-failed context, and the user's configured realm to match the initiator realm. The cryptographic verification itself is `gss_accept_sec_context` (KDC-mediated); the server never sees a password.
+4. **Principal-name mapping** (`PrincipalName`): only the *primary* (first) component of `user/instance@REALM` becomes the ClickHouse user name; instances are dropped. This is documented behavior (`kerberos.mdx`: "The *primary* part of the canonical principal name of the initiator is expected to match the kerberized user name for authentication to succeed"). Effective policy: every KDC principal sharing the primary component in the accepted realm maps to the same ClickHouse user — an operator must treat `user/anything@REALM` as equivalent to `user@REALM`. Posture note, not a finding.
+5. **Keytab and credentials**: `krb5_gss_register_acceptor_identity` after a file-existence check (`BAD_ARGUMENTS` otherwise); principal imported as a hostbased service name via `gss_import_name` + `gss_acquire_cred(GSS_C_ACCEPT)`; `realm` and `principal` are mutually exclusive in config. The keytab registration is process-global (one keytab per server — matches the single `<kerberos>` config section).
+6. **No channel bindings** (`GSS_C_NO_CHANNEL_BINDINGS`): replay protection relies on the krb5 host-local replay cache — the standard posture for services that do not bind the GSS context to the transport.
+7. **HTTP integration**: `Authorization: Negotiate` is decoded with strict base64 (`Poco::BASE64_STRICT`), an empty token is rejected, and all scheme-mixing combinations (config credentials, `X-ClickHouse-*` headers, query parameters, certificates, header) are rejected before any authentication runs. Unknown schemes are rejected (`AUTHENTICATION_FAILED`).
+8. **Dead code — the challenge flow**: `Authentication::Require<...>` is *never thrown* in the current tree (the throws were removed in `d4c1faad3b4`, 2024-06-13, the multi-authentication-methods refactor), so the `catch (Require<BasicCredentials>)` and `catch (Require<GSSAcceptorContext>)` blocks in `authenticateUserByHTTP.cpp:410/425` — the only producers of the initial `WWW-Authenticate: Basic`/`Negotiate` challenge — are unreachable. Consequences: Kerberos-over-HTTP requires a preemptive `Negotiate` header, and browsers get a bare 401 with no login prompt for Basic users. This is fail-close (no security weakening); recorded as a code-hygiene/functionality note (the dead catch blocks describe a flow that no longer exists and could mislead future changes).
+9. **No GSS timeouts**: no timeout is configured for the acceptor (KDC/network behavior defaults to the krb5 library), and `processToken` holds `gss_global_mutex` for the whole call — a hung KDC hangs all Kerberos authentications process-wide. Availability posture note, same class as the LDAP global mutex.
+
+No finding. Posture notes: (4) principal-mapping granularity (documented); (7) dead challenge code; (8) Kerberos availability under a hung KDC.
