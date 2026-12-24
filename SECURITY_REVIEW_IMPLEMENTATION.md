@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration. WS-05 started: `T05.1` `AccessRights` matcher semantics; `T05.2` `ContextAccess` per-statement enforcement (readonly matrix, implicit system grants, statement sweep); `T05.3` definer semantics for views/UDFs; `T05.4` named collections and engine-credential reuse; `T05.5` row policies |
 
 ---
 
@@ -50,7 +50,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 7 | done |
-| 05 | Authorization and multi-tenancy | P1 | 8 | 4 | `T05.1`–`T05.4` done, 4 todo |
+| 05 | Authorization and multi-tenancy | P1 | 8 | 5 | `T05.1`–`T05.5` done, 3 todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 36 done, 7 partial, 83 todo (after session 19).
+126 tasks planned; 37 done, 7 partial, 82 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -731,7 +731,7 @@ No finding. Posture notes: (3) method-count amplification is operator-controlled
 | `T05.2` `ContextAccess` per-statement enforcement | done | session 19 | — (2 posture notes) |
 | `T05.3` definer semantics for views/UDFs | done | session 19 | — (2 posture notes) |
 | `T05.4` named collections and engine-credential reuse | done | session 19 | — |
-| `T05.5` row policies | todo | | |
+| `T05.5` row policies | done | session 19 | — (2 posture notes) |
 | `T05.6` quotas and settings profiles | todo | | |
 | `T05.7` access-entity persistence and `DiskAccessStorage` | todo | | |
 | `T05.8` settings that bypass authorization | todo | | |
@@ -810,3 +810,21 @@ Verified:
 6. **Table copies of resolved values**: `tryGetNamedCollectionWithOverrides` returns a `duplicate()` of the stored collection — a table keeps the values resolved at `CREATE` time, so dropping and recreating a collection with the same name cannot alter a running table's credentials.
 
 No finding. The ACL model is layered: `NAMED_COLLECTION` (use), `SHOW_NAMED_COLLECTIONS` (list), `SHOW_NAMED_COLLECTIONS_SECRETS` + `displaySecretsInShowAndSelect` (disclose), with destination-key override analysis preventing credential redirection, and the row-policy guard preventing `CREATE TABLE AS` from laundering hidden rows through a credentials-carrying definition.
+
+### `T05.5` — Row policies (done, session 19)
+
+Read: `src/Access/RowPolicy.cpp` (in full, 137 lines — `checkRowPolicyFilterExpression`, `parseRowPolicyFilter`), `src/Access/Common/RowPolicyDefs.h` (in full), `src/Access/EnabledRowPolicies.cpp` (in full, 110 lines), `src/Access/RowPolicyCache.cpp` (in full, 396 lines — `FiltersMixer`, `mixFiltersFor`, the off-lock rebuild), `src/Access/AccessControl.cpp` (`shouldSkipSQLAccessEntityForUser` 1346–1351), `src/Planner/PlannerJoinTree.cpp` (`buildRowPolicyFilterIfNeeded` 1121–1160), `src/Analyzer/Resolve/QueryAnalyzer.cpp` (inlined-view wrapping 7984/8060–8100), `src/Interpreters/InterpreterAlterQuery.cpp` (810–830), `src/Access/ContextAccess.cpp` (row-policies-of-initial-user plumbing).
+
+Verified:
+
+1. **Model**: `SELECT_FILTER` only (the `INSERT_CHECK`/`UPDATE_*`/`DELETE_FILTER` variants are `#if 0` — not implemented); a policy is `short_name ON [database.][table]` with a roles/users set; `isRestrictive()` selects the permissive or restrictive role of each filter; the effective filter per (user, enabled roles, database, table) is cached in `RowPolicyCache` and atomically published.
+2. **Composition** (`FiltersMixer`): permissive filters are joined with **OR**, restrictive filters with **AND** — the OR-of-permissions is pushed as one more restriction, so a row is readable only if (some permissive filter passes) AND (every restrictive filter passes). Database-level policies aggregate first; a table-level mixer is seeded from its database's mixer — the code's own example: policies `a=1` on `db.t`, `b=2`/`c=3` on `db.*` mix to `a=1 AND b=2 AND c=3` for `db.t` and `b=2 AND c=3` for `db.*`. Lookup checks the exact table first, then the database's `ANY_TABLE_MARK` entry.
+3. **Fail-close**: a filter that fails to parse becomes `ASTLiteral(false)` — "The policy still applies, so it allows no rows rather than all of them" (policy-changed subscription cannot widen access via a parse failure). At CREATE/ALTER time `checkRowPolicyFilterExpression` rejects `arrayJoin` (a filter must yield one verdict per row) and column matchers.
+4. **Default posture**: `users_without_row_policies_can_read_rows` defaults to **true** — a user with no matching policy reads all rows; with it false, the OR of an empty permissive set is the `false` literal, so such a user reads nothing. The OR term is pushed only when permissions exist or the flag is false.
+5. **SQL vs `users.xml`**: with `forbid_sql_access_entities_targeting_users_config` (default false), SQL-created policies are skipped for users defined in `users.xml` — a compatibility default, posture note.
+6. **Application points**: the planner applies the mixed filter as a `FilterDAGInfo` over the table expression (`buildRowPolicyFilterIfNeeded`), recording the applied policies in `used_row_policies` (query-log attribution). The analyzer refuses to inline a view whose row-policy filter cannot wrap it (column names must match — otherwise no inlining), and wraps the inlined result as `SELECT ... FROM (view) WHERE <filter>` so inlining cannot elide the filter; the filter expression is resolved against the view's column names/types.
+7. **Filter execution context**: a row-policy filter is a stored definition — built with `check_access_rights=false` and `allow_compound_table_identifier_qualification=false` (table names read as written, no ambient re-interpretation); combined with the user's `additional_table_filters` by **AND** (`combineRowPolicyFilters`).
+8. **Part-moving statements**: `ALTER ... MOVE PARTITION` (and `Merge`-table sources): when the source table does not exist on the initiator, the hosts run without the user's identity, and a restricting `SELECT_FILTER` applies — the query is refused (`UNKNOWN_TABLE`) because no host could check that the moved parts contain no restricted rows — fail-close reasoning written out in the code.
+9. **Distributed queries**: the row policies of the *initial* user are forwarded and checked on every node; a node that cannot resolve a forwarded role denies reads (`unknown_current_roles_of_initial_user` / `failed_to_find_row_policies_of_initial_user` in `ContextAccess`).
+
+No finding. Posture notes: (4) the default `users_without_row_policies_can_read_rows=true`; (5) the SQL-vs-`users.xml` compatibility default.
