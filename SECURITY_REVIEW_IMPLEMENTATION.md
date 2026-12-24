@@ -35,6 +35,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 13 | 2026-12-23 | WS-07 `T07.7` completed (TSV escapes, TSKV/Quoted bracket fields) |
 | 14 | 2026-12-23 | WS-01 `T01.5` done (exception, cancel, error paths) |
 | 15 | 2026-12-23 | WS-01 `T01.7` done (TLS, `tcp_port_secure`, protocol stacks) |
+| 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 
 ---
 
@@ -42,7 +43,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 
 | WS | Workstream | Priority | Tasks | Done | State |
 |---|---|---|---|---|---|
-| 01 | Native TCP protocol server | P0 | 7 | 6 | `T01.6` partial (last open item: `ClientInfo::read` audit) |
+| 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 7 | `T02.3` partial (form/multipart remaining), `T02.5` partial (endpoint matrix), `T02.7` partial (error paths) |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
@@ -61,7 +62,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 24 done, 8 partial, 94 todo (after session 15).
+126 tasks planned; 25 done, 7 partial, 94 todo (after session 16).
 
 ### Plan corrections {#plan-corrections}
 
@@ -88,7 +89,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | `T01.3` compression negotiation and codec calls | done | session 2 | — (hardened) |
 | `T01.4` `Native` block/column decoders reachable from `Data` packets | done | session 3 | — (hardened) |
 | `T01.5` exception, cancel, and error paths | done | session 14 | — (hardened, attack-aware comments) |
-| `T01.6` protocol revision and client-info fields | partial | session 2 | — |
+| `T01.6` protocol revision and client-info fields | done | session 2 + 16 | — |
 | `T01.7` TLS and `tcp_port_secure` configuration paths | done | session 15 | — |
 
 ### `T01.1` — Handshake and pre-auth states (done, session 2)
@@ -127,12 +128,22 @@ Verified facts:
 2. **No allocate-from-declared-size**: the comment and code (`readCompressedBlockIntoBuffer`, lines 55–73) explicitly grow the buffer *as the bytes arrive* (pre-allocation limited to `2 * DBMS_DEFAULT_BUFFER_SIZE`, then doubling as data lands) — the declared size is never used to reserve the full buffer up front. This is a deliberate hardening against exactly the decompression-bomb class this review came looking for; **no finding**.
 3. Checksum validation (CityHash128) is applied before decompression output is used; single-bit-mismatch telemetry exists for corruption detection.
 
-### `T01.6` — Protocol revision and client-info fields (partial, session 2)
+### `T01.6` — Protocol revision and client-info fields (done, session 2 + 16)
 
 - Revision-gated reads verified in `NativeProtocolHandshake.cpp` (`readClientAddendumQuotaKey`, `readClientAddendumAfterQuotaKey`): quota key, chunked-protocol strings (64 KiB caps), parallel-replicas version, query-plan capabilities — all read conditionally on the client-claimed revision, all capped. No bypass found: older revisions skip fields rather than misparse. The chunked-protocol negotiation in `runImpl` (lines 444–473) validates both directions against server config.
-- Remaining: cross-check `ClientInfo` fields consumed from the wire elsewhere (initial_user, initial_address trust) — the interserver path explicitly documents that wire `client_info` is untrusted outside secret-authenticated mode (verified, note 4 above). Marking `partial` pending the `ClientInfo::read` audit.
 
-Follow-ups: `T01.4` (`NativeReader` for `Data` packets, `receiveQueryPlan`), `T01.5` (exception/cancel paths), `T01.7` (TLS setup).
+`ClientInfo::read` audit (session 16). Read: `src/Interpreters/ClientInfo.cpp` (`read` 376–518, `write` 225–370, address parsing 50–60), `src/IO/ReadHelpers.cpp` (`readStringBinaryGrowing` 2184–2200), `src/Server/TCPHandler.cpp` (query-kind validation 2770–2781, `initial_address`/interface rewrite 2955–2958), `src/Interpreters/Session.cpp` (session-stamped interface 333, initiator-roles check 853), `src/Access/ContextAccess.cpp:1020`, `src/Formats/FormatFactory.cpp:538`, `src/Interpreters/InterpreterInsertQuery.cpp:206,1140`, `src/Interpreters/InterpreterSetQuery.cpp:99`, `src/Interpreters/executeQuery.cpp:4283,5372`, `src/Storages/StorageFile.cpp:3696`, `src/Storages/System/StorageSystemUserQueryLog.cpp:297`.
+
+Verified facts:
+
+1. **Every string field uses `readStringBinaryGrowing`** (default cap 1 GiB, `ReadHelpers.cpp:2184`): the cap is checked **before** any allocation and the string grows only as bytes arrive (`append` bounded by `buf.available()`, EOF-checked). Roles are a `readVectorBinary` with hard caps `MAX_CLIENT_INFO_ROLES = 65536` / `MAX_CLIENT_INFO_ROLE_NAME_SIZE = 64 KiB` (`ClientInfo.cpp:373–374`).
+2. **`initial_address` never reaches a DNS resolver** — an explicit comment explains the resolver trap (`getaddrinfo` trapped to SIGILL): a `SECONDARY_QUERY` must be a numeric IP literal with a numeric port, otherwise `INCORRECT_DATA`; for an `INITIAL_QUERY` the wire value is **discarded** (`Session::makeQueryContextImpl` overwrites it with the real peer address), so lenient parsing is only tolerated there.
+3. **`query_kind` is validated to exactly `INITIAL_QUERY`/`SECONDARY_QUERY`** in the `Query` packet handler (`TCPHandler.cpp:2770–2781`) with an explicit comment about what unchecked values would bypass (the `INITIAL_QUERY` check in settings-constraint enforcement falling into the lenient clamp path; `NO_QUERY` also leaves the remaining fields uninitialized).
+4. **The `interface` byte is claimed-not-trusted with all consumers checked.** Only a `TCP_INTERSERVER` claim is rewritten (to `TCP`, unless the connection itself is secret-authenticated interserver, `TCPHandler.cpp:2955–2958`). All ten consumers of the query-context `client_info.interface` were inspected: readonly-mode error wording (`ContextAccess.cpp:1020`, `StorageFile.cpp:3696`), HTTP-GET-on-readonly, `INTO OUTFILE` format inference, framed-exception handling, response-header application, JSON/XML valid-output-on-exception, insert `RETURNING` support gate, user-query-log `LOCAL` identity (gated on `ApplicationType::LOCAL`, a server property, not the wire field) — none is a privilege boundary; the value can only change cosmetic output behavior or *add* restrictions for the connecting client itself. The session-level interface (role application `Session.cpp:853`, interserver authentication) is stamped from the actual listener in the `Session` constructor, never from the packet.
+5. **The `jwt` field is a capped, uncraimed passthrough**: read with `readStringBinaryGrowing` and forwarded, but no server code path consumes it for authentication (reserved for in-development interserver JWT authentication).
+6. `with_trailing_fields = false` (the `ClientInfo` embedded in persisted async `Distributed` insert headers) skips exactly the fields added in later revisions, keeping the legacy layout for mixed-version queues (documented in both `write` and `read`).
+
+No finding — the previously open `ClientInfo` trust question is resolved: the wire fields are either validated (`query_kind`, `initial_address` for secondary queries), structurally self-inflicted (string growth), or cosmetic (the `interface` byte's consumers).
 
 ### `T01.5` — Exception, cancel, and error paths (done, session 14)
 
