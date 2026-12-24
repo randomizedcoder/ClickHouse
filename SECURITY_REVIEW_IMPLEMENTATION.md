@@ -24,6 +24,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 2 | 2026-12-23 | WS-01 `T01.1`, `T01.2`, `T01.3`, `T01.6` (partial) |
 | 3 | 2026-12-23 | WS-01 `T01.4` done; WS-07 `T07.1` spot-checks (`String`, `Array` decoders) |
 | 4 | 2026-12-23 | WS-03 `T03.1`–`T03.3`, `T03.5`, `T03.6` done; `T03.4` partial |
+| 5 | 2026-12-23 | WS-02 `T02.2`, `T02.4`, `T02.6`, `T02.8`, `T02.9` done; `T02.7` partial |
 
 ---
 
@@ -32,7 +33,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | WS | Workstream | Priority | Tasks | Done | State |
 |---|---|---|---|---|---|
 | 01 | Native TCP protocol server | P0 | 7 | 4 | `T01.6` partial; `T01.5`, `T01.7` todo |
-| 02 | HTTP interface | P0 | 8 | 1 | `T02.1` done; `T02.3`, `T02.5` partial |
+| 02 | HTTP interface | P0 | 10 | 7 | `T02.3` partial (form/multipart remaining), `T02.5` partial (endpoint matrix), `T02.7` partial (error paths) |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
@@ -50,7 +51,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 10 done, 3 partial, 113 todo (after session 4).
+126 tasks planned; 15 done, 6 partial, 105 todo (after session 5).
 
 ### Plan corrections {#plan-corrections}
 
@@ -205,15 +206,15 @@ Verified facts:
 | Task | Status | Evidence | Findings |
 |---|---|---|---|
 | `T02.1` header parsing limits and edge cases | done | session 1 | — (hardened; details below) |
-| `T02.2` auth header/token handling in `authenticateUserByHTTP` | todo | — | — |
+| `T02.2` auth header/token handling in `authenticateUserByHTTP` | done | session 5 | — (hardened) |
 | `T02.3` body/chunking/`Content-Length` semantics | partial | session 1 | F-002 |
-| `T02.4` parameter and URL parsing, smuggling vectors | todo | — | — |
+| `T02.4` parameter and URL parsing, smuggling vectors | done | sessions 1, 5 | — (hardened) |
 | `T02.5` endpoint inventory and per-endpoint auth matrix | partial | session 1 | F-001, F-004 |
-| `T02.6` CORS and response header injection | todo | — | — |
-| `T02.7` error-path information disclosure | todo | — | — |
-| `T02.8` HTTP-path upload tables and path hints | todo | — | — |
-| `T02.9` SSH protocol server framing/handshake (added, see P-1) | todo | — | — |
-| `T02.10` SSH `SetEnv` client-option passing (added, see P-1) | todo | — | F-003 |
+| `T02.6` CORS and response header injection | done | session 5 | — (hardened) |
+| `T02.7` error-path information disclosure | partial | session 5 | — (open items) |
+| `T02.8` HTTP-path upload tables and path hints | done | session 5 | — (hardened) |
+| `T02.9` SSH protocol server framing/handshake (added, see P-1) | done | sessions 1, 5 | — (delegated to libssh) |
+| `T02.10` SSH `SetEnv` client-option passing (added, see P-1) | done | session 1 | F-003 |
 
 ### `T02.1` — Header parsing limits (done, session 1)
 
@@ -266,6 +267,69 @@ Verified observations:
 3. `/replicas_status`, `/ping`: verified static/fixed content, no hostnames or paths echoed.
 
 Remaining for `T02.5`: SQL-defined handlers (`CREATE HANDLER`, `SQLDefinedHTTPHandlerFactory`) and custom config-driven handlers (`createHandlersFactoryFromConfig` keys `static`/`redirect`/`dynamic`/`predefined`) — deferred to `T02.8` work.
+
+### `T02.2` — `authenticateUserByHTTP` (done, session 5)
+
+Read: `src/Server/HTTP/authenticateUserByHTTP.cpp` (full).
+
+Verified facts:
+
+1. **Scheme mixing is uniformly rejected**: every pair of {config credentials, `X-ClickHouse-SSL-Certificate-Auth`, `X-ClickHouse-User`/`X-ClickHouse-Key` headers, `Authorization` header, query-parameter credentials} throws `AUTHENTICATION_FAILED` with a clear message before any authentication state is established — no downgrade or confusion vector.
+2. Query-parameter credentials take precedence over a remembered Basic `Authorization` header (documented browser behavior workaround); the `Authorization: never` sentinel suppresses the header for scripted requests.
+3. `Basic` scheme: `Poco::Net::HTTPBasicCredentials` parse failures → `BAD_ARGUMENTS` (no echo of the malformed value); empty user resolves to `default_session_user`, whose emptiness is a hard reject (recorded in `system.session_log` as `LoginFailure`).
+4. `Negotiate` (SPNEGO): token is strict-base64-decoded (`Poco::tryBase64Decode(..., BASE64_STRICT)`) before entering `GSSAcceptorContext::processToken`; multi-round SPNEGO state is kept per-connection in `request_credentials` (no cross-user state mixing — a scheme change mid-connection produces the "unexpected scheme" reject). The GSS library surface itself is `T04.6` follow-up.
+5. Early server-memory check before authentication, per-user ignore list (`users_to_ignore_early_memory_limit_check`), anonymous rejections ordered before the memory check for auditability — consistent with the native protocol.
+6. `X-Forwarded-For` is only honored for the authenticating address when `auth_use_forwarded_address` is enabled (default off), and must parse as an IP literal (strict `INCORRECT_DATA` otherwise); `setHTTPClientInfo` records the rest untrusted.
+7. TLS client certificate captured for `session_log` regardless of the auth method actually used (mirrors `TCPHandler::receiveHello`).
+
+No finding.
+
+### `T02.4` — URL/parameter parsing and smuggling (done, sessions 1 + 5)
+
+Read: `src/Server/HTTPHandler.cpp` (parameter collection at lines 355–445, filter assembly at 1029–1090), `src/Server/HTTPQueryConstructor.cpp` (`parseHTTPPath`, `splitPathComponents`), plus session 1's `ReadHeaders`/`checkBodyFraming` record.
+
+Verified facts:
+
+1. Request smuggling: handled by `checkBodyFraming` (session 1) — single `Content-Length`, `CL+TE` rejected, bare-LF lines rejected, obs-fold rejected.
+2. URL path parsing (`parseHTTPPath`): percent-decoding happens **after** splitting on `/`, so `%2F` remains data inside a component; fully back-quoted components are literal table names (dots not split); format/compression suffixes are parsed from the right and matched case-insensitively against the registered format list — no string concatenation into SQL identifiers anywhere.
+3. Parameters: reserved names (`user`, `password`, `session_id`, `stacktrace`, …) are consumed by the handler, never propagated as settings; settings are applied only for names allowed by `access_control.isSettingNameAllowed` (the settings-constraints feature — a profile can prohibit names); unrecognized parameters are deferred and only become filter expressions when `http_allow_filters_as_unrecognized_url_parameters` is enabled (default off).
+4. Filter assembly: path filters, repeated `?filter=` and unrecognized-param filters are combined with `AND` into the `filter` **setting**, whose value is enforced through `checkSettingsConstraints` (a `const`-constrained `filter` blocks additions) and applied by the engine **on the parsed AST** (`applyQueryConstructionSettings`) — not by string interpolation into the query. `param_`/`{name:Type}` substitution is typed (analyzer), so parameter values cannot break out into SQL.
+5. `?stacktrace=1` (opt-in) controls stack-trace inclusion in error responses — a documented debug affordance; `X-ClickHouse-Exception-Tag` carries the exception code (see `T02.7`).
+
+No finding.
+
+### `T02.6` — CORS and response-header injection (done, session 5)
+
+Read: `src/Server/HTTP/HTTPServerResponse.cpp` (`writeStatus`/`writeHeaders`), `src/Server/HTTP/WriteBufferFromHTTPServerResponse.cpp` (CORS at line 109), `src/Server/HTTPHandler.cpp` (`Content-Disposition` at 1484), `src/Server/HTTPHandlerFactory.cpp` (`addHTTPOptionHeadersFromConfig`).
+
+Verified facts:
+
+1. CORS: `Access-Control-Allow-Origin` is always the literal `*` (setting `add_http_cors_header`); no request-controlled value is reflected into any CORS header. Credentials-mode CORS exposure is therefore not applicable.
+2. `Content-Disposition` filenames are sanitized: control/delete bytes, `"`, `\\` and `/` are stripped (explicit anti-header-injection and anti-path-hint comment, `HTTPHandler.cpp:1473–1483`).
+3. Config-driven response headers (`http_options_response`, handler `headers`) exclude framing headers (`isHTTPFramingHeader`); the `WWW-Authenticate` realm comes from user configuration only.
+4. Serialization itself (`MessageHeader::write`) does not CRLF-sanitize values — noted as a latent constraint, but no path from request-controlled bytes into a response header value was found (the findings above close each candidate).
+
+No finding.
+
+### `T02.7` — Error-path information disclosure (partial, session 5)
+
+Verified so far: error responses carry `X-ClickHouse-Exception-Tag` with the exception code and the message without stack traces by default (`getCurrentExceptionMessage(false)`); `?stacktrace=1` is opt-in (documented). Server display name (`X-ClickHouse-Server-Display-Name`) is config-controlled. `session_log` records authentication failures with addresses. Remaining: sweep of exception-message contents that reach HTTP clients for path/host disclosures (e.g. filesystem errors echoing local paths in `SYSTEM` queries), and the `/metrics` endpoint content (deferred to `T18.5`).
+
+### `T02.8` — HTTP-path uploads (done, session 5)
+
+Read: `src/Server/HTTP/createTableForHTTPPathUpload.cpp` (full), `src/Server/HTTPHandler.cpp` (`validateHTTPPathUpload` at 166, upload flow at 1202+).
+
+Verified facts:
+
+1. `PUT /db/table.CSV` style uploads: `validateHTTPPathUpload` requires a known format suffix and rejects path filters; the table path goes through `parseHTTPPath` (same hardened parser as `T02.4`).
+2. Auto-created tables (`http_put_create_table_with_inferred_schema_if_not_exists`): access checked (`CREATE_TABLE`) **before** reading the body; the generated `CREATE TABLE` is built as an AST (not string-concatenated) and executed as the user (not marked internal — "the access rights of the user and the other checks of a `CREATE TABLE` query apply"); schema inference is bounded by `input_format_max_rows/bytes_to_read_for_schema_inference`; `INSERT` right checked before data ingestion; `if_not_exists` for concurrency.
+3. Buffer ownership handled explicitly (`OwningPeekableReadBuffer` with documented base-class ordering for `PeekableReadBuffer`'s destructor requirement).
+
+No finding.
+
+### `T02.9` — SSH server framing (done, sessions 1 + 5)
+
+The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): framing, key exchange, cipher negotiation, and channel multiplexing are not ClickHouse code; the handler maps libssh callbacks onto ClickHouse sessions (`SSHPtyHandler::authPublicKey`/`authPassword`/`authNone`, verified session 1 — `none` only succeeds for empty-password users). ClickHouse-side auth: user resolution through the standard `Session` stack, with `system.session_log` failure records; PTY request handling bounds window/terminal strings. Follow-up: libssh version pinning/cves are `T17.2` (supply chain). No ClickHouse-side finding.
 
 ---
 
