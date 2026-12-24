@@ -37,7 +37,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 15 | 2026-12-23 | WS-01 `T01.7` done (TLS, `tcp_port_secure`, protocol stacks) |
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
-| 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` continued |
+| 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done |
 
 ---
 
@@ -46,7 +46,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | WS | Workstream | Priority | Tasks | Done | State |
 |---|---|---|---|---|---|
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
-| 02 | HTTP interface | P0 | 10 | 8 | `T02.5` partial (endpoint matrix), `T02.7` partial (error paths) |
+| 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
@@ -263,9 +263,9 @@ Verified facts:
 | `T02.2` auth header/token handling in `authenticateUserByHTTP` | done | session 5 | — (hardened) |
 | `T02.3` body/chunking/`Content-Length` semantics | done | sessions 1, 17 | F-002, F-009 |
 | `T02.4` parameter and URL parsing, smuggling vectors | done | sessions 1, 5 | — (hardened) |
-| `T02.5` endpoint inventory and per-endpoint auth matrix | partial | session 1 | F-001, F-004 |
+| `T02.5` endpoint inventory and per-endpoint auth matrix | done | sessions 1, 18 | F-001, F-004 |
 | `T02.6` CORS and response header injection | done | session 5 | — (hardened) |
-| `T02.7` error-path information disclosure | partial | session 5 | — (open items) |
+| `T02.7` error-path information disclosure | done | sessions 5, 18 | — |
 | `T02.8` HTTP-path upload tables and path hints | done | session 5 | — (hardened) |
 | `T02.9` SSH protocol server framing/handshake (added, see P-1) | done | sessions 1, 5 | — (delegated to libssh) |
 | `T02.10` SSH `SetEnv` client-option passing (added, see P-1) | done | session 1 | F-003 |
@@ -304,7 +304,7 @@ Completion (session 17): both open items closed. Read: `src/IO/LimitReadBuffer.c
 
 `T02.3` done: items 1–5 (session 1) + 6–7 (session 17).
 
-### `T02.5` — Endpoint inventory (partial, session 1)
+### `T02.5` — Endpoint inventory (done, sessions 1 + 18)
 
 Read: `src/Server/HTTPHandlerFactory.cpp` (`addCommonDefaultHandlersFactory`, `addDefaultHandlersFactory`, `createHandlerFactory`, `createHTTPHandlerFactory`), `src/Server/WebUIRequestHandler.cpp`, `src/Server/WebTerminalRequestHandler.cpp`, `src/Core/ServerSettings.cpp` (`enable_webterminal`, `default_session_user`).
 
@@ -327,7 +327,15 @@ Verified observations:
 2. **SSH protocol server exists** — see plan correction P-1. `SSHPtyHandler::envRequest` accepts `SetEnv`-carried variables and forwards them to the embedded client as **command-line options** (`ClientEmbedded::run`, `SSHPtyHandler.cpp:225–232`), gated by `ssh_server.enable_client_options_passing` (default **false**; when enabled the server logs "considered unsafe and shouldn't be used in production", `SSHPtyHandlerFactory.h:78–81`). With the flag on, the `pager` option executes an arbitrary command server-side (`ClientBase.cpp:1279` `ShellCommand::execute(pager)`) — RCE as the server user by design. Recorded as F-003 (Low, configuration-gated; default-off; documented-unsafe).
 3. `/replicas_status`, `/ping`: verified static/fixed content, no hostnames or paths echoed.
 
-Remaining for `T02.5`: SQL-defined handlers (`CREATE HANDLER`, `SQLDefinedHTTPHandlerFactory`) and custom config-driven handlers (`createHandlersFactoryFromConfig` keys `static`/`redirect`/`dynamic`/`predefined`) — deferred to `T02.8` work.
+Completion (session 18): both deferred families audited. Read: `src/Server/HTTPHandlerFactory.cpp` (`SQLDefinedHTTPHandlerFactory` 74–131, `createHandlersFactoryFromConfig` 207–406), `src/Server/HTTPHandlerFactory.h` (`HandlingRuleHTTPHandlerFactory`), `src/Server/HTTPHandlerRequestFilter.cpp` (full, 395 lines), `src/Server/StaticRequestHandler.h`, `src/Server/HTTPHandler.cpp` (`HTTPHandlerConnectionConfig` 265–272, `PredefinedQueryHandler::getQuery`/`customizeQueryParam`, SQL-security request filtering 464–481, `rejectRequestInput` 1690, `makeSQLSecurityQueryContext` 1699), `src/Interpreters/InterpreterCreateHandlerQuery.cpp` (`validateHandlerQuery` 297–415), `src/Common/SQLDefinedHandlers/SQLDefinedHandler.cpp` (`matchesURL`/`matchesMethod`/`matchesProtocol`), `src/Server/HTTP/authenticateUserByHTTP.cpp:194–330` (config-credentials interaction).
+
+4. **Config-defined handlers** (`createHandlersFactoryFromConfig`, dispatch 245–395): unknown `handler.type` values and unknown rule/filter elements are hard config errors (`INVALID_CONFIG_PARAMETER` / `UNKNOWN_ELEMENT_IN_CONFIG`) — fail-close on typos. `static` serves a fixed configured string (no file I/O, no path handling); `redirect` redirects to a configured URL with parsed header overrides (an open redirect only by the operator's own choice); `dynamic_query_handler` and `predefined_query_handler` are SQL surfaces through the standard `HTTPHandler` authentication path. Handler filters (`HTTPHandlerRequestFilter.cpp`): URL matching ignores the query string, prefix matching is on path-segment boundaries ("/api/v1" does not match "/api/v1beta"), regexes are RE2 (linear-time — no catastrophic backtracking from operator-supplied patterns) compiled at startup with `CANNOT_COMPILE_REGEXP` on bad patterns, `host` filters reject ports and wildcards at config time with explanatory errors, and the obsolete `regex:` marker in `url` values still works. A rule may pin `handler.user` (`HTTPHandlerConnectionConfig` 265–272): the endpoint then authenticates every request as that user via `AlwaysAllowCredentials` — a documented composable-protocols feature; `handler.password` is hard-rejected ("will be ignored. Please remove it from config") so no plaintext password lands in config, but the endpoint itself performs no request-side authentication: reaching the port equals acting as that user (operator trust decision, same family as F-004's posture note). Credential mixing is rejected for `X-ClickHouse-*` headers, client certificates, SPNEGO and the `Authorization` header (194–308); request query-parameter credentials are silently *overridden* by the configured user (the documented precedence for the browser workaround path) — an asymmetry worth knowing, not a defect.
+5. **SQL-defined handlers** (`CREATE HANDLER`):
+   - Registry (`SQLDefinedHandlersFactory`): in-memory, lazily loaded, Keeper-replicated when configured; matched after all config-defined handlers (config wins), in lexicographic name order; matching uses the URL path only (query string and fragment excluded, `find_first_symbols<'?', '#'>`), `HEAD` reuses the `GET` handler, and every path/method match answers `OPTIONS` so the generic CORS branch can respond; `ParserCreateHandlerQuery` never stores `HEAD`/`OPTIONS`, so they cannot be matched directly.
+   - Creation (`InterpreterCreateHandlerQuery`): requires `CREATE_HANDLER`/`ALTER_HANDLER`; the stored query is validated like a view — an INVOKER handler stored without full access may contain only parameterless, SETTINGS-less SELECTs, checked against the storer's privileges *without a current database* (names resolved in the request's current database are refused with an explanatory error); DEFINER/NONE handlers may store only SELECT and INSERT-into-table statements, may not change `readonly` or the settings profile, and are refused from sessions with temporary tables; a non-self definer requires `SET_DEFINER`; SQL SECURITY NONE requires `ALLOW_SQL_SECURITY_NONE`.
+   - Serving: authentication is unchanged — the request still authenticates a real user (`authenticateUserByHTTP`). For DEFINER the query context is a copy of the **global** context with the definer's user ID and user names ("so the remote parts of the query authenticate as the definer as well"), for NONE the user names are cleared; `readonly` is the stricter of the caller's and the definer's. The request's influence on the stored query is minimized: every request-supplied setting except `default_format`/`output_format` is rejected (464–471), as are `filter` parameters, unrecognized parameters, `role`, and `query_id`/`quota_key` with their headers (they would choose the definer's running query to replace and its quota key); multipart external tables are rejected (`RejectingPartHandler`); request values bind only to `receive_params`-declared names (duplicates rejected, `_request_body` bindable only from the body or a URL-REGEXP capture); a stored-INSERT handler that feeds the body to the query sets `parse_query_from_initial_buffer` so the body is never parsed as SQL (blocks extending a bodyless INSERT with `UNION ALL SELECT`); the stored text is pinned to the ClickHouse SQL parser regardless of the request's `dialect`, while request-controlled construction snippets keep the caller's parser limits.
+
+No new finding: both families are fail-close and narrowly scoped. Posture notes: config `handler.user` endpoints authenticate nothing by themselves (documented feature), and SQL SECURITY DEFINER/NONE endpoints run stored queries as another principal — their documented purpose, with the request's influence reduced to the output format and declared parameters.
 
 ### `T02.2` — `authenticateUserByHTTP` (done, session 5)
 
@@ -372,9 +380,21 @@ Verified facts:
 
 No finding.
 
-### `T02.7` — Error-path information disclosure (partial, session 5)
+### `T02.7` — Error-path information disclosure (done, sessions 5 + 18)
 
-Verified so far: error responses carry `X-ClickHouse-Exception-Tag` with the exception code and the message without stack traces by default (`getCurrentExceptionMessage(false)`); `?stacktrace=1` is opt-in (documented). Server display name (`X-ClickHouse-Server-Display-Name`) is config-controlled. `session_log` records authentication failures with addresses. Remaining: sweep of exception-message contents that reach HTTP clients for path/host disclosures (e.g. filesystem errors echoing local paths in `SYSTEM` queries), and the `/metrics` endpoint content (deferred to `T18.5`).
+Session 5 established: error responses carry `X-ClickHouse-Exception-Tag` with the exception code and the message without stack traces by default (`getCurrentExceptionMessage(false)`); `?stacktrace=1` is opt-in (documented). Server display name (`X-ClickHouse-Server-Display-Name`) is config-controlled. `session_log` records authentication failures with addresses.
+
+Completion (session 18) — message-content sweep. Read: `src/Server/HTTPHandler.cpp` (catch handler 1933–2008, `stacktrace` param 1577/1934), `src/Server/HTTP/WriteBufferFromHTTPServerResponse.cpp` (`cancelWithException` 255–318), `src/Common/Exception.cpp` (`getExtraExceptionInfo` 458–484, `getCurrentExceptionMessage` 503–509, `formatStackTraceSection` 494–500), `src/Common/Exception.cpp:783` (`ExecutionStatus::fromCurrentException`), `src/Server/HTTP/HTTPServerConnection.cpp:44, 106–107` (Server header), `src/Access/AccessControl.cpp` (`authenticate` 951–1013, uniform catch-all 986–1012), `src/Access/MultipleAccessStorage.cpp` (`authenticateImpl` 518–580, `throw_name_collision` 527–532), `programs/server/Server.cpp` (HTTPServerParams wiring), `base/poco/Net/src/HTTPServerParams.cpp` (default software version), representative `throw` sites in `src/Storages/MergeTree/MergeTreeData.cpp`, `src/Databases/DatabaseOrdinary.cpp`.
+
+Verified:
+
+1. **Stack traces**: `?stacktrace=1` is AND-gated with the `enable_http_stacktrace` server config (default `true`, so an operator can disable the affordance server-wide) — `HTTPHandler.cpp:1577/1934`. Remote-server exceptions arrive with embedded traces and are reformatted (`check_embedded_stacktrace`), server-to-server, consistent with the same opt-in policy on the originating server.
+2. **Pre-auth error surface**: authentication failures are uniform by design — `AccessControl::authenticate`'s catch-all replaces every storage-level failure (unknown user, wrong password, name collision across user directories, quota) with the same message, with an explanatory comment ("We use the same message for all authentication failures because we don't want to give away any unnecessary information for security reasons"); the exact reason goes to the server log at information level. Verified that even `MultipleAccessStorage`'s name-collision message (which names the user directories) and the `throwNotFound` path cannot escape: both are re-wrapped by the catch-all. No user-enumeration oracle via HTTP error text.
+3. **No `Server` header**: Poco's `HTTPServerParams` never initializes `_softwareVersion` and ClickHouse never sets it, so the header is empty-skipped (`if (!server.empty())`) — no server software/version disclosure in response headers.
+4. **Version in error bodies**: appended only when `session->sessionContext()` exists (`include_version`), and the session context is created **after** successful authentication (`authenticateUser` at `HTTPHandler.cpp:315` precedes `makeSessionContext` at 340/346) — unauthenticated errors carry no version. Post-auth, the version is public information (`system.versions`).
+5. **Path/host echoes in authenticated errors**: storage-engine errors echo full data paths (e.g. `MergeTreeData.cpp:802, 6772, 9303` — part paths) and distributed errors echo `host:port`, but both audiences can read the same from `system.parts.path`, `system.disks.path` and `system.clusters` (all readable without privileges). The `getExtraExceptionInfo` ENOSPC extension appends the filled filesystem's path — likewise `system.disks`-visible. Framing/parse errors pre-auth are fixed text (411 Length Required, "Malformed HTTP request URI", `CANNOT_READ_ALL_DATA` byte counts). No message class found that discloses data an authenticated requester cannot obtain another way.
+
+No finding. `/metrics` content remains deferred to `T18.5` as planned.
 
 ### `T02.8` — HTTP-path uploads (done, session 5)
 
