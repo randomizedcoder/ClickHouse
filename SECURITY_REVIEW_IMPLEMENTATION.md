@@ -25,6 +25,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 3 | 2026-12-23 | WS-01 `T01.4` done; WS-07 `T07.1` spot-checks (`String`, `Array` decoders) |
 | 4 | 2026-12-23 | WS-03 `T03.1`–`T03.3`, `T03.5`, `T03.6` done; `T03.4` partial |
 | 5 | 2026-12-23 | WS-02 `T02.2`, `T02.4`, `T02.6`, `T02.8`, `T02.9` done; `T02.7` partial |
+| 6 | 2026-12-23 | WS-07 `T07.6` done (JSON family); `T07.9` partial (fuzzer matrix) |
 
 ---
 
@@ -38,7 +39,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 04 | Authentication and session management | P1 | 7 | 0 | todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
-| 07 | Input formats, codecs, aggregate states | P0 | 10 | 0 | `T07.1` spot-checks done in session 3 |
+| 07 | Input formats, codecs, aggregate states | P0 | 10 | 1 | `T07.1` spot-checks, `T07.6` done, `T07.9` partial; rest todo |
 | 08 | Filesystem, object storage, table engines | P1 | 8 | 0 | todo |
 | 09 | External systems and SSRF surfaces | P1 | 8 | 0 | todo |
 | 10 | Server-side code execution features | P1 | 8 | 0 | todo |
@@ -51,7 +52,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 15 done, 6 partial, 105 todo (after session 5).
+126 tasks planned; 16 done, 7 partial, 103 todo (after session 6).
 
 ### Plan corrections {#plan-corrections}
 
@@ -333,6 +334,43 @@ The SSH wire protocol itself is delegated to **libssh** (`contrib/libssh`): fram
 
 ---
 
-## WS-03 through WS-18 {#ws-03-18-records}
+---
 
-Sections will be added as each workstream's first task starts, following the table format above.
+## WS-07 — Input formats, codecs, aggregate states {#ws-07-record}
+
+| Task | Status | Evidence | Findings |
+|---|---|---|---|
+| `T07.1` `Native` column encoders/decoders audit | partial | session 3 | — (hardened; `String`/`Array` verified) |
+| `T07.2` aggregate state deserialization | todo | — | — |
+| `T07.3` compression codec dispatch and parameters | todo | — | — |
+| `T07.4` `CapnProto`/`Protobuf` schema loading and decoding | todo | — | — |
+| `T07.5` binary formats: Avro/BSON/MsgPack/ORC/Arrow | todo | — | — |
+| `T07.6` JSON family | done | session 6 | — (no finding; one fragility note) |
+| `T07.7` CSV/TSV/Values/HiveText/text family | todo | — | — |
+| `T07.8` Excel/GeoJSON/DWARF/Form/Freeform | todo | — | — |
+| `T07.9` fuzzer coverage matrix and gaps | partial | session 6 | — |
+| `T07.10` format-level `max_` settings audit | todo | — | — |
+
+### `T07.6` — JSON family (done, session 6)
+
+Read: `src/Functions/FunctionSQLJSON.h` (path parsing at 185–230, parser setup at 498–559), `src/Common/JSONParsers/SimdJSONParser.h` (full), `src/Functions/JSONPath/Generator/GeneratorJSONPath.h` (`getNextItem`), all four visitors (`Root`, `MemberAccess`, `Range`, `Star`), `src/Functions/JSONPath/Parsers/ParserJSONPathRange.cpp`.
+
+Verified facts:
+
+1. **JSONPath expressions are parse-depth- and backtrack-capped**: `ParserJSONPath` runs under `max_parser_depth`/`max_parser_backtracks` (default 1500 / 1 000 000; a user can only affect their own query's limits). Range indices are `UInt32`, capped at `std::numeric_limits<UInt32>::max()` at parse time — no negative or huge index types.
+2. **simdjson streaming contract is honored**: `SimdJSONParser::parse(json, readable_bytes_after, ...)` passes `realloc_if_needed = (readable_bytes_after < SIMDJSON_PADDING)` — in-place parsing happens only when at least `SIMDJSON_PADDING` initialized bytes follow the document in memory (verified `ColumnString`-adjacent usage comment; the constructor forces `number_as_string(true)` so >64-bit integers stay strings instead of erroring the document).
+3. **The JSONPath generator replay invariant**: `GeneratorJSONPath::getNextItem` calls `visitor.apply(current)` for the visitor prefix `[0, current_visitor)` outside the `visit()` guards. This is sound because the prefix chain is a deterministic replay: each prefix visitor's `apply` was previously validated by its own `visit` (type checks `isArray()`/`isObject()`, bounds checks `current_index < size()`) against the identical element the replay reproduces. All `value_unsafe()` dereferences (`Array::operator[]`, `getArray()`, `getObject()`) are covered by this invariant plus explicit type checks in `apply` where reachable. **No finding**; fragility note: a future visitor whose `visit` returns `Ok` for a type its `apply` mishandles would break the invariant silently — the pattern relies on cross-visitor discipline rather than local guards.
+4. `Array::operator[]` uses `chassert(index < size())` + simdjson's bounds-checked `at()` — safe under the invariant; `MemberAccess::apply`'s `getObject()` dereference is guarded by the invariant (`visit` checked `isObject()` for the same element).
+5. `Object::operator[]` (index access) walks with an iterator, `chassert`-guarded, used only by `Tuple`-extraction helpers.
+6. All JSON output escaping (`SimdJSONBasicFormatter::string`) escapes control bytes, quotes and backslashes — no output-side injection into embedded HTML/XML contexts from JSON strings.
+
+### `T07.9` — Fuzzer coverage matrix (partial, session 6)
+
+Verified: 74 fuzzer targets with `.options` under `tests/fuzz/`, run by `ci/workflows/nightly_fuzzers.py` and `weekly_fuzzers_corpus.py` (verified in session 1 inventory). The generic `format_fuzzer` (`src/Formats/fuzzers/format_fuzzer.cpp`) pins one format per target via `FORMAT_NAME`; `tests/fuzz/seeds/sources.json` seeds format-pinned targets (`parquet_format_fuzzer`, `orc_format_fuzzer`, `avro_format_fuzzer`, `arrow_format_fuzzer`, `vortex_format_fuzzer`) from the repo corpus, `apache/parquet-testing` (pinned revision, including `bad_data` and encrypted Parquet), OSS-Fuzz corpora, and generated seeds. Coverage includes: all wire-protocol entry points (`http_request`, `mysql_handshake`/`mysql_protocol`, `postgresql_startup`/`postgres_protocol`, `tcp_query_packet`, `native_hello`/`native_reader`/`native_client`), codecs (`codec_by_method`, per-codec decompress fuzzers), serializations (`column_variant`, `serialization_dynamic/lowcardinality/variant`, `data_type_deserialization`), aggregate states (`aggregate_function_state_deserialization_fuzzer`), file formats (Parquet variant, BSON, protobuf wire, capnp schema), engine metadata (`mergetree_part`, `mergetree_checksum`, `skip_index_granule`), and infrastructure (`keeper_request`, `keeper_snapshot_changelog`, `replication_log`, `kafka_*`, `iceberg_*`, `mongodb_reply`, `oracle_*`, `mssql_*`, `pulsar_frame`, `hdfs_rpc`, `wasm`, `xml_parser`, `zip_archive_reader`, `archives`, `optimized_regexp`, `regexp_jit_differential`, `lexer`, `create_parser`, `select_parser`, `codegen_select`, `query_plan_deserialize`, `password_check`).
+
+Gaps identified so far:
+
+1. `PostgreSQLQuoting::convertPostgreSQLQuoting` — no target (see `T03.4`).
+2. `MySQLPacketPayloadReadBuffer` chain reassembly and `MySQLBinaryRowInputFormat` (parameters) — only the handshake and protocol fuzzers cover MySQL framing; consider a `mysql_query_packet`-style target (native `tcp_query_packet` exists; the MySQL one does not).
+
+Status `partial` — the matrix is recorded; the remaining work is confirming the nightly job actually runs all 74 targets (config inspection) and adding gap targets during the fuzzer-build phase.
