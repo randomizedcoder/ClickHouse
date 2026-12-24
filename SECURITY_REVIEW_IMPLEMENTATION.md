@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons |
+| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction |
 
 ---
 
@@ -49,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
-| 04 | Authentication and session management | P1 | 7 | 1 | `T04.1` done, 6 todo |
+| 04 | Authentication and session management | P1 | 7 | 2 | `T04.1`, `T04.2` done, 5 todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 26 done, 7 partial, 93 todo (after session 19).
+126 tasks planned; 27 done, 7 partial, 92 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -594,7 +594,7 @@ No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
 | Task | Status | Evidence | Findings |
 |---|---|---|---|
 | `T04.1` local password schemes and nonce exchange | done | session 19 | — (2 posture notes) |
-| `T04.2` LDAP configuration handling and filter construction | todo | | |
+| `T04.2` LDAP configuration handling and filter construction | done | session 19 | — |
 | `T04.3` Kerberos `GSSAcceptor` | todo | | |
 | `T04.4` external HTTP authenticator (`HTTPAuthClient`) | todo | | |
 | `T04.5` HTTP auth on the HTTP interface and JWT | todo | | |
@@ -620,3 +620,21 @@ Verified:
 11. **Fuzzing**: `password_check_fuzzer` (in the nightly set, `T07.9`) is an oracle fuzzer over exactly these paths — bcrypt round-trip/zero-byte/72-byte-truncation semantics, stored-hash validation, and TOTP against an independent RFC 4226/6238 reference implementation.
 
 **Posture notes (not findings):** (a) the native protocol transmits passwords in the clear without TLS — documented design, operator-visibility question only; (b) the memcmp-style digest comparisons of point 4 are a hardening inconsistency with `constantTimeEquals`; (c) interserver mode trusts the peer's `initial_user` over the HMAC-authenticated channel (cluster trust model, `T11.1`).
+
+### `T04.2` — LDAP configuration handling and filter construction (done, session 19)
+
+Read: `src/Access/LDAPClient.cpp` (669 lines, in full), `src/Access/LDAPClient.h` (param defaults), `src/Access/LDAPAccessStorage.cpp` (`authenticateImpl` 558–615, `areLDAPCredentialsValidNoLock` 459–474, config parsing 553–617), `src/Access/ExternalAuthenticators.cpp` (`checkLDAPCredentials` 403–522, server config parsing 74–170), `src/Access/AccessControl.cpp` (`authenticate` catch-all 998–1013).
+
+Verified:
+
+1. **Filter injection — closed**: `escapeForFilter` escapes the RFC 4515 metacharacters (`*`→`\2A`, `(`→`\28`, `)`→`\29`, `\`→`\5C`, NUL→`\00`) and is applied to every substituted value in filter position (`{user_name}`, `{bind_dn}`, `{user_dn}`, `{base_dn}`). `escapeForDN` escapes the DN metacharacters (`,`, `\`, `#`, `+`, `<`, `>`, `;`, `"`, `=`) and is applied to `{user_name}` in DN position. The templates themselves (`base_dn`, `search_filter`) come only from server config (`role_mapping` in `users.xml`/`access_storage` LDAP sections), never from the client. A NUL byte in a username truncates (not injects) a DN-position `c_str()` — the prefix is already DN-escaped, so no separator can be forged.
+2. **No search-bind**: authentication always binds *as the user* (template DN `{user_name}` + the supplied password); there is no service-account pre-auth search over attacker-influenced filters. `user_dn_detection` runs only after a successful bind, over the user's own connection; role searches likewise.
+3. **Anonymous-bind protection**: empty password → silently `false` (indistinguishable from a wrong password); empty username → `BAD_ARGUMENTS`. The classic LDAP unauthenticated-bind bypass is closed.
+4. **TLS defaults are secure**: `enable_tls=YES` (`ldaps://`) by default, `tls_require_cert=DEMAND` by default, STARTTLS supported (`YES_STARTTLS`), client cert/key/CA options, minimum protocol version option, and all values strictly validated (`BAD_ARGUMENTS` on unknown strings). Weakening (`NEVER`/`ALLOW`/`TRY`, `enable_tls=NO`) is explicit operator config.
+5. **Referrals**: `follow_referrals` defaults to `false`; unfollowed search references are only logged. Chasing referrals is an explicit operator opt-in.
+6. **Verification cache** (`checkLDAPCredentials`): only *successful* verifications are cached; the cache key is a SipHash over the full connection parameters **including the password** plus the role-search parameters — a cache hit therefore requires presenting the exact same password that previously succeeded (no bypass; theoretical collision work is 2^128 against the UInt128 hash). `verification_cooldown` defaults to 0 (cache disabled); expiry, server-removed-mid-check, changed-params-mid-check and newer-check races are all handled by discarding the result. The revocation-lag trade-off is operator-configured and off by default.
+7. **`LDAPAccessStorage`**: dynamic in-memory user creation on first successful bind; `isAddressAllowed` enforced for LDAP users; role names prefix-stripped from LDAP group values; failed bind returns user-not-found so later storages can try (the name-collision re-wrap in `MultipleAccessStorage` was recorded in `T02.7`). The `AlwaysAllowCredentials` (interserver) path skips the LDAP bind (acknowledged TODO comment — consistent with the interserver trust model, `T11.1`).
+8. **Diagnostics do not leak**: `handleError` embeds the LDAP server's diagnostic message into the exception, but `AccessControl::authenticate`'s catch-all re-wraps every failure into the uniform "password is incorrect, or there is no user with such name" — diagnostics reach only the server log.
+9. **Concurrency**: a single process-wide `ldap_global_mutex` serializes all libldap calls (the library is not thread-safe) — concurrent LDAP authentications queue behind each other's network timeouts (operation timeout default 40 s, search 20 s). Availability posture note, bounded by config.
+
+No finding. Posture notes: (6) revocation lag under `verification_cooldown` (operator opt-in, default off); (9) global-mutex serialization.
