@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note); `T04.4` — external HTTP authenticator |
+| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note); `T04.4` — external HTTP authenticator; `T04.5` — HTTP interface auth + JWT (Cloud-only) |
 
 ---
 
@@ -49,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
-| 04 | Authentication and session management | P1 | 7 | 4 | `T04.1`–`T04.4` done, 3 todo |
+| 04 | Authentication and session management | P1 | 7 | 5 | `T04.1`–`T04.5` done, 2 todo |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 29 done, 7 partial, 90 todo (after session 19).
+126 tasks planned; 30 done, 7 partial, 89 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -597,7 +597,7 @@ No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
 | `T04.2` LDAP configuration handling and filter construction | done | session 19 | — |
 | `T04.3` Kerberos `GSSAcceptor` | done | session 19 | — (3 posture notes) |
 | `T04.4` external HTTP authenticator (`HTTPAuthClient`) | done | session 19 | — |
-| `T04.5` HTTP auth on the HTTP interface and JWT | todo | | |
+| `T04.5` HTTP auth on the HTTP interface and JWT | done | session 19 | — (Cloud-only for JWT) |
 | `T04.6` HTTP credentials cache and URL-engine auth forwarding | todo | | |
 | `T04.7` unauthenticated request cost and enumeration | todo | | |
 
@@ -672,3 +672,14 @@ Verified:
 7. **Credential forwarding is the feature**: the user's password reaches the configured auth server (BASIC scheme only; `HTTP` methods with other schemes fail in `checkPrimaryCredential`); this is an operator trust decision, like LDAP.
 
 No finding. Posture notes: (7) password forwarding to the auth server by design; (6) the auth server can set session settings within the operator's constraints.
+
+### `T04.5` — HTTP auth on the HTTP interface and JWT (done, session 19)
+
+Read: `src/Server/HTTP/authenticateUserByHTTP.cpp` (1–460, in full — consolidates the session-5 `T02.2` record), `src/Access/AuthenticationData.cpp` (JWT `toAST` 405–410), `src/Parsers/Access/ParserCreateUserQuery.cpp` (JWT rejection 186–187), `src/Access/User.cpp` (reserved user-name markers 30–42), `src/Core/Protocol.h` (68), `src/Client/Connection.cpp` (client-side JWT login 614–618), `src/Interpreters/ClientInfo.cpp` (`have_jwt` read 491–494), `docs/concepts/features/security/external-authenticators/jwt.mdx`, `src/Server/TCPHandler.cpp` (3739, 3802) and the `auth_use_forwarded_address` server-setting docs.
+
+Verified:
+
+1. **HTTP interface auth (full re-read)**: the credential sources are — handler-config credentials (`AlwaysAllowCredentials`, `T02.5`), `X-ClickHouse-User`/`X-ClickHouse-Key` headers (load balancer), `Authorization: Basic`/`Negotiate` (strict base64, empty rejected, unknown schemes rejected), query parameters (documented insecure), TLS client certificates (`X-ClickHouse-SSL-Certificate-Auth: on`, subjects extracted server-side from the *presented* certificate). Every pairwise mixing of sources is rejected (`throwMultipleAuthenticationMethods`) including with config credentials; query parameters take precedence over a remembered `Authorization` header (documented browser rationale) rather than being a smuggling vector; `X-Forwarded-For` influences the authentication address only under `auth_use_forwarded_address` (default `false`, docs carry an explicit spoofing warning — a server enabling it must only be reachable via the trusted proxy; an invalid forwarded address is `INCORRECT_DATA`, fail-close). Empty user names resolve through `default_session_user` with the session-log audit covered in `T04.1`; the pre-auth memory check runs for every source; `REQUIRED_SECOND_FACTOR` is the one error code the uniform re-wrap preserves (2FA challenges are not hidden).
+2. **JWT is Cloud-only** — verified from four angles in the OSS tree: (a) `CREATE USER ... IDENTIFIED WITH jwt` is rejected at parse (`BAD_ARGUMENTS`); (b) `AuthenticationData::toAST` throws `SUPPORT_IS_DISABLED, "JWT is available only in ClickHouse Cloud"`; (c) the native-protocol marker ` JWT AUTHENTICATION ` is a *reserved* user name (`User::setName` throws) — no storage (including `users.xml`) can create such a user, so the client-side marker login cannot find one and fails with the uniform `AUTHENTICATION_FAILED`; (d) there is no server-side JWT verifier in the OSS tree and the HTTP `Bearer` scheme is rejected as unsupported. The `ClientInfo::jwt` wire field is read with `readStringBinaryGrowing` (bounded — covered by the `T01.6` `ClientInfo::read` audit) and has no OSS consumer. The documentation is badged Cloud-only (ephemeral users from token claims).
+
+No finding (JWT has no OSS attack surface; the HTTP surface consolidates `T02.2`'s conclusions).
