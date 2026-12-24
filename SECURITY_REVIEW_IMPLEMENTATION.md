@@ -38,7 +38,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 16 | 2026-12-23 | WS-01 `T01.6` completed (`ClientInfo::read` audit); WS-01 fully done |
 | 17 | 2026-12-24 | WS-02 `T02.3` completed (`LimitReadBuffer` truncation semantics, multipart limits); F-009 |
 | 18 | 2026-12-24 | Session-17 record reconstructed after a provider output-truncation failure ended that session; WS-02 `T02.5` completed (SQL-defined and config-defined handlers), `T02.7` completed (error-path message sweep) — WS-02 fully done; WS-07 `T07.1` (remaining `Native` serializations), `T07.2` (hot-spot spot-checks), `T07.9` (nightly-run confirmation) — WS-07 fully done |
-| 19 | 2026-12-24 | WS-04 `T04.1` — local password schemes, nonce exchange, constant-time comparisons; `T04.2` — LDAP configuration and filter construction; `T04.3` — Kerberos `GSSAcceptor` (challenge flow dead-code note); `T04.4` — external HTTP authenticator; `T04.5` — HTTP interface auth + JWT (Cloud-only); `T04.6` — interserver/URL-engine credentials |
+| 19 | 2026-12-24 | WS-04 complete (7/7): `T04.1` local password schemes; `T04.2` LDAP; `T04.3` Kerberos; `T04.4` HTTP authenticator; `T04.5` HTTP auth + JWT (Cloud-only); `T04.6` interserver/URL credentials; `T04.7` unauthenticated cost and enumeration |
 
 ---
 
@@ -49,7 +49,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 01 | Native TCP protocol server | P0 | 7 | 7 | all done |
 | 02 | HTTP interface | P0 | 10 | 10 | done |
 | 03 | Wire-compatible and additional servers | P0 | 6 | 5 | `T03.4` partial (fuzzing deferred) |
-| 04 | Authentication and session management | P1 | 7 | 6 | `T04.1`–`T04.6` done, 1 todo |
+| 04 | Authentication and session management | P1 | 7 | 7 | done |
 | 05 | Authorization and multi-tenancy | P1 | 8 | 0 | todo |
 | 06 | SQL parsing, analysis, execution | P1 | 6 | 0 | todo |
 | 07 | Input formats, codecs, aggregate states | P0 | 10 | 10 | done |
@@ -65,7 +65,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 31 done, 7 partial, 88 todo (after session 19).
+126 tasks planned; 32 done, 7 partial, 87 todo (after session 19).
 
 ### Plan corrections {#plan-corrections}
 
@@ -599,7 +599,7 @@ No finding (nits (a)/(b) are hardening notes, not exploitable conditions).
 | `T04.4` external HTTP authenticator (`HTTPAuthClient`) | done | session 19 | — |
 | `T04.5` HTTP auth on the HTTP interface and JWT | done | session 19 | — (Cloud-only for JWT) |
 | `T04.6` HTTP credentials cache and URL-engine auth forwarding | done | session 19 | — (3 posture notes) |
-| `T04.7` unauthenticated request cost and enumeration | todo | | |
+| `T04.7` unauthenticated request cost and enumeration | done | session 19 | — (3 posture notes) |
 
 ### `T04.1` — Local password schemes and nonce exchange (done, session 19)
 
@@ -697,3 +697,28 @@ Verified:
 5. **Remote host filter**: by default all URLs are allowed (`RemoteHostFilter` — "If primary_hosts, regexp_hosts and s3_buckets are empty all urls are allowed"); the SSRF posture is delegated to the `remote_url_allow_hosts` config — consolidated in `T08.3`.
 
 No finding. Posture notes: (1) unauthenticated interserver by default; (3) cross-host credential forwarding on redirect (hardening delta); (5) allow-all URL targets by default.
+
+### `T04.7` — Unauthenticated request cost and enumeration (done, session 19)
+
+Read: `src/Access/AccessControl.cpp` (`authenticate` quota flow 951–1013, `getAuthenticationQuota` 1285–1305), `src/Core/ServerSettings.cpp` (`max_authentication_methods_per_user` 1188), `src/Access/IAccessStorage.cpp` (method loop 671–684), `src/Server/HTTP/authenticateUserByHTTP.cpp` (browser-interactive path 372–385), `src/Access/Credentials.h` (35, 70–85); cross-references: `T02.1`/`T02.3` (pre-auth HTTP costs), `T02.7` (uniform failures), `T01.1` (native hello), `T04.1` (scheme costs, bcrypt cache, workfactor governance), `T04.2`/`T04.3` (external-auth timeouts and global mutexes).
+
+Verified:
+
+**Cost per unauthenticated attempt**
+
+1. Pre-auth parse costs are bounded and recorded: HTTP header limits (`T02.1`), body/chunking (`T02.3`, F-002/F-009), the native Hello (`T01.1`). A memory check runs *before* password verification on both interfaces (`checkUserNameNotEmptyAndServerHasEnoughMemory`, `users_to_ignore_early_memory_limit_check`) — fail-close under memory pressure; the empty-user reject precedes the memory check so the `default_session_user` audit row is written even when the server is over the limit.
+2. Local schemes: SHA256/double-SHA1 are microseconds; SCRAM is PBKDF2-HMAC-SHA256 with 4 096 iterations; bcrypt is bounded by `max_bcrypt_workfactor` (default 16) and its results are cached (LRU 1 024, keyed by SHA256(password)+hash — a repeated wrong password costs one bcrypt and free repeats). No amplification: the attacker pays only their own guesses.
+3. Per-login cost scales with the target user's authentication-method list (`max_authentication_methods_per_user`, default 100): an operator can create a user whose failed logins cost up to 100 credential checks (worst case 100 bcrypt hashes ≈ minutes of CPU under the default work factor). The list is admin-controlled, not attacker-controlled — posture note, not a finding.
+4. External methods make each guess an outbound round trip (LDAP bind with a 40 s operation timeout; the HTTP authenticator ≤ 3 tries × 1 s; Kerberos under krb5 defaults), all serialized behind their global mutexes (`T04.2` item 9, `T04.3` item 9) — the dominant unauthenticated-cost surface, bounded by config timeouts, quota-covered for users that configure `FAILED_SEQUENTIAL_AUTHENTICATIONS`. The quota counter is reserved *inside* the try block, so an exceeded quota is re-wrapped to the uniform failure and reveals nothing.
+5. Nonexistent usernames resolve fast (storage lookup throws before any external call) and get no quota — but also no external cost: enumeration and amplification cannot be combined.
+
+**Enumeration**
+
+6. Uniform failure message for every pre-auth failure (T02.7): wrong password, expired `VALID UNTIL`, quota exhaustion, storage errors — "password is incorrect, or there is no user with such name"; the exact reason only in the server log (information level).
+7. The two preserved error codes are username-based, not existence-based, and identical for right and wrong passwords: `REQUIRED_SECOND_FACTOR` is decided before the primary credential is touched, and both factors are always evaluated (documented, timing-safe by design); `REQUIRED_PASSWORD` (the browser Basic prompt) applies only when credentials came from a real `Authorization: Basic` header (not `never`, not query parameters) and the username is empty or `default` — it is issued even when no such user exists, so it is not an oracle.
+8. Timing residual: the method loop stops at the first matching method, so a user with slow schemes (bcrypt, external) takes measurably longer to fail than a nonexistent user (microseconds). A user-existence timing oracle exists for bcrypt/external-auth users — inherent to per-user slow hashing (any bcrypt system has it), recorded as a posture note rather than a finding.
+9. `system.session_log` records every failure server-side (the only per-attempt disclosure — requires authenticated `system` access to read).
+
+No finding. Posture notes: (3) method-count amplification is operator-controlled; (4) external-auth cost and mutex serialization; (8) timing-based user existence for slow-scheme users.
+
+**WS-04 is now 7/7 done.**
