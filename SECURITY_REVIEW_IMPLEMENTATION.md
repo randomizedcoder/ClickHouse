@@ -74,7 +74,7 @@ Status legend: `todo` / `in progress` / `done` / `blocked` / `partial` (with fol
 | 17 | Supply chain, build, packaging | P2 | 7 | 0 | todo |
 | 18 | Observability and information disclosure | P2 | 6 | 0 | todo |
 
-126 tasks planned; 85 done, 7 partial, 34 todo (after session 26).
+133 tasks in the plan; 101 rows tracked (2 sub-rows beyond the plan's tasks): 100 done, 1 partial (`T03.4` fuzzing), 34 todo (WS-14–WS-18 not started) (after session 27, WS-13 complete).
 
 ### Plan corrections {#plan-corrections}
 
